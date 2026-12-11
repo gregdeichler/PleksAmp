@@ -129,7 +129,7 @@ fun VinylTurntableView(
     title: String,
     isPlaying: Boolean,
     accentColor: Color,
-    size: Dp = 246.dp,
+    size: Dp = 220.dp,
     modifier: Modifier = Modifier,
 ) {
     var rotationDeg by remember { mutableFloatStateOf(0f) }
@@ -265,6 +265,7 @@ fun VinylTurntableView(
 fun DualVuMeters(
     isPlaying: Boolean,
     accentColor: Color,
+    meterHeight: Dp = 70.dp,
     modifier: Modifier = Modifier,
 ) {
     var frame by remember { mutableStateOf(AudioVisualFrame()) }
@@ -278,19 +279,19 @@ fun DualVuMeters(
 
     Row(
         modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         SingleVuMeter(
             channelLabel = "LEFT CH",
             level = frame.leftVu,
             accentColor = accentColor,
-            modifier = Modifier.weight(1f).height(88.dp),
+            modifier = Modifier.weight(1f).height(meterHeight),
         )
         SingleVuMeter(
             channelLabel = "RIGHT CH",
             level = frame.rightVu,
             accentColor = accentColor,
-            modifier = Modifier.weight(1f).height(88.dp),
+            modifier = Modifier.weight(1f).height(meterHeight),
         )
     }
 }
@@ -304,14 +305,14 @@ private fun SingleVuMeter(
 ) {
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(12.dp),
         color = Color(0xAA0C0D12),
         border = BorderStroke(1.dp, accentColor.copy(alpha = 0.45f)),
     ) {
-        Box(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 8.dp)) {
+        Box(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 6.dp)) {
             Canvas(modifier = Modifier.fillMaxSize()) {
-                val pivot = Offset(size.width / 2f, size.height * 1.18f)
-                val arcRadius = size.height * 0.96f
+                val pivot = Offset(size.width / 2f, size.height * 1.24f)
+                val arcRadius = size.height * 1.02f
 
                 drawCircle(
                     brush = Brush.radialGradient(
@@ -330,7 +331,7 @@ private fun SingleVuMeter(
                     useCenter = false,
                     topLeft = Offset(pivot.x - arcRadius, pivot.y - arcRadius),
                     size = Size(arcRadius * 2f, arcRadius * 2f),
-                    style = Stroke(width = 3f, cap = StrokeCap.Round),
+                    style = Stroke(width = 2.5f, cap = StrokeCap.Round),
                 )
                 drawArc(
                     color = Color(0xFFFF4D4F),
@@ -339,19 +340,19 @@ private fun SingleVuMeter(
                     useCenter = false,
                     topLeft = Offset(pivot.x - arcRadius, pivot.y - arcRadius),
                     size = Size(arcRadius * 2f, arcRadius * 2f),
-                    style = Stroke(width = 4f, cap = StrokeCap.Round),
+                    style = Stroke(width = 3.5f, cap = StrokeCap.Round),
                 )
 
                 for (t in 0..8) {
                     val deg = -132.0 + t * (84.0 / 8.0)
                     val rad = Math.toRadians(deg)
-                    val inner = arcRadius - 8f
-                    val outer = arcRadius + 4f
+                    val inner = arcRadius - 7f
+                    val outer = arcRadius + 3f
                     drawLine(
                         color = if (t >= 7) Color(0xFFFF4D4F) else Color(0xAAFFFFFF),
                         start = Offset(pivot.x + (cos(rad) * inner).toFloat(), pivot.y + (sin(rad) * inner).toFloat()),
                         end = Offset(pivot.x + (cos(rad) * outer).toFloat(), pivot.y + (sin(rad) * outer).toFloat()),
-                        strokeWidth = 2f,
+                        strokeWidth = 1.8f,
                     )
                 }
 
@@ -365,7 +366,7 @@ private fun SingleVuMeter(
                     color = if (level > 0.82f) Color(0xFFFF5C5C) else accentColor,
                     start = pivot,
                     end = needleEnd,
-                    strokeWidth = 3.5f,
+                    strokeWidth = 3f,
                     cap = StrokeCap.Round,
                 )
             }
@@ -376,7 +377,7 @@ private fun SingleVuMeter(
             ) {
                 Text(
                     text = "VU  •  $channelLabel",
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.labelSmall,
                     color = Color(0xBBFFFFFF),
                 )
             }
@@ -415,35 +416,43 @@ fun AudioVisualizer(
 
         when (mode) {
             VisualizerMode.SPECTRUM -> {
-                val gap = 5f
-                val barWidth = ((size.width - gap * (count - 1)) / count).coerceAtLeast(3f)
+                // Precision 64-column hi-fi LED analyzer (slender segmented bars, no floating lines)
+                val columns = 64
+                val gap = 4.5f
+                val barWidth = ((size.width - gap * (columns - 1)) / columns).coerceIn(2f, 6.5f)
+                val totalUsed = columns * barWidth + (columns - 1) * gap
+                val startX = ((size.width - totalUsed) / 2f).coerceAtLeast(0f)
                 val maxHeight = size.height
+                val segHeight = 4.5f
+                val segGap = 2.5f
+                val segPitch = segHeight + segGap
+                val maxSegments = (maxHeight / segPitch).toInt().coerceAtLeast(1)
 
-                for (i in 0 until count) {
-                    val level = frame.bands[i].coerceIn(0.05f, 1f)
-                    val peak = frame.peaks[i].coerceIn(level, 1f)
-                    val barHeight = maxHeight * level
-                    val x = i * (barWidth + gap)
-                    val y = maxHeight - barHeight
+                for (col in 0 until columns) {
+                    val fPos = col.toFloat() / (columns - 1) * (count - 1)
+                    val lo = fPos.toInt().coerceIn(0, count - 1)
+                    val hi = (lo + 1).coerceIn(0, count - 1)
+                    val frac = fPos - lo
+                    val level = (frame.bands[lo] * (1f - frac) + frame.bands[hi] * frac).coerceIn(0.03f, 1f)
 
-                    drawRoundRect(
-                        brush = Brush.verticalGradient(
-                            colors = listOf(accentColor, accentColor.copy(alpha = 0.25f)),
-                            startY = y,
-                            endY = maxHeight,
-                        ),
-                        topLeft = Offset(x, y),
-                        size = Size(barWidth, barHeight),
-                        cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f),
-                    )
+                    val activeSegments = (level * maxSegments).toInt().coerceAtLeast(1)
+                    val x = startX + col * (barWidth + gap)
 
-                    val peakY = (maxHeight - (maxHeight * peak)).coerceIn(0f, maxHeight - 4f)
-                    drawRoundRect(
-                        color = Color.White.copy(alpha = 0.85f),
-                        topLeft = Offset(x, peakY),
-                        size = Size(barWidth, 3.5f),
-                        cornerRadius = CornerRadius(2f, 2f),
-                    )
+                    for (s in 0 until activeSegments) {
+                        val ratio = s.toFloat() / maxSegments.toFloat()
+                        val segY = maxHeight - ((s + 1) * segPitch) + segGap
+                        val segColor = when {
+                            ratio > 0.82f -> Color(0xFFFFF2CC)
+                            ratio > 0.55f -> accentColor
+                            else -> accentColor.copy(alpha = 0.42f + ratio * 0.85f)
+                        }
+                        drawRoundRect(
+                            color = segColor,
+                            topLeft = Offset(x, segY),
+                            size = Size(barWidth, segHeight),
+                            cornerRadius = CornerRadius(1.5f, 1.5f),
+                        )
+                    }
                 }
             }
 
@@ -466,8 +475,8 @@ fun AudioVisualizer(
                         pathBottom.cubicTo(cx, midY + prevAmp, cx, midY + amp, x, midY + amp)
                     }
                 }
-                drawPath(pathTop, color = accentColor, style = Stroke(width = 4f, cap = StrokeCap.Round))
-                drawPath(pathBottom, color = accentColor.copy(alpha = 0.45f), style = Stroke(width = 3f, cap = StrokeCap.Round))
+                drawPath(pathTop, color = accentColor, style = Stroke(width = 3.5f, cap = StrokeCap.Round))
+                drawPath(pathBottom, color = accentColor.copy(alpha = 0.45f), style = Stroke(width = 2.5f, cap = StrokeCap.Round))
             }
 
             else -> Unit

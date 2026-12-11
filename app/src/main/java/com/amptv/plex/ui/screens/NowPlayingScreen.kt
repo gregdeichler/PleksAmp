@@ -149,7 +149,7 @@ fun NowPlayingScreen(
                     ambientMode = false
                     lastInteractionTick++
                 }
-                .padding(horizontal = 42.dp, vertical = 28.dp),
+                .padding(horizontal = 42.dp, vertical = 20.dp),
         ) {
             if (track == null) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -232,6 +232,13 @@ fun NowPlayingScreen(
                 return@Box
             }
 
+            val artSize = when {
+                sidePanel != SidePanel.NONE -> 172.dp
+                visualizerMode == VisualizerMode.VU_METERS -> 182.dp
+                visualizerMode == VisualizerMode.SPECTRUM || visualizerMode == VisualizerMode.WAVEFORM -> 200.dp
+                else -> 220.dp
+            }
+
             Row(
                 modifier = Modifier.fillMaxSize(),
                 horizontalArrangement = Arrangement.spacedBy(34.dp),
@@ -251,11 +258,11 @@ fun NowPlayingScreen(
                                 title = track.title,
                                 isPlaying = playbackState.isPlaying,
                                 accentColor = accent,
-                                size = 228.dp,
+                                size = artSize,
                             )
                         } else {
                             Surface(
-                                shape = RoundedCornerShape(20.dp),
+                                shape = RoundedCornerShape(18.dp),
                                 shadowElevation = 24.dp,
                                 border = BorderStroke(1.dp, Color(0x33FFFFFF)),
                             ) {
@@ -263,7 +270,7 @@ fun NowPlayingScreen(
                                     model = playbackState.artworkUrl,
                                     contentDescription = track.title,
                                     contentScale = ContentScale.Crop,
-                                    modifier = Modifier.size(if (sidePanel == SidePanel.NONE) 244.dp else 192.dp),
+                                    modifier = Modifier.size(artSize),
                                 )
                             }
                         }
@@ -290,20 +297,20 @@ fun NowPlayingScreen(
                                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
                                     )
                                 }
-                                Spacer(Modifier.height(10.dp))
+                                Spacer(Modifier.height(8.dp))
                             }
 
                             Text(
                                 text = track.title,
-                                style = MaterialTheme.typography.displaySmall,
+                                style = MaterialTheme.typography.headlineLarge,
                                 color = AmpColors.TextPrimary,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            Spacer(Modifier.height(4.dp))
+                            Spacer(Modifier.height(3.dp))
                             Text(
                                 text = track.grandparentTitle ?: track.parentTitle ?: "",
-                                style = MaterialTheme.typography.headlineMedium,
+                                style = MaterialTheme.typography.headlineSmall,
                                 color = accent,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -316,7 +323,7 @@ fun NowPlayingScreen(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            Spacer(Modifier.height(10.dp))
+                            Spacer(Modifier.height(8.dp))
                             StarRatingBar(
                                 rating = playbackState.currentStarRating,
                                 accent = accent,
@@ -329,11 +336,15 @@ fun NowPlayingScreen(
                         }
                     }
 
-                    Spacer(Modifier.height(16.dp))
+                    Spacer(Modifier.height(12.dp))
 
                     when (visualizerMode) {
                         VisualizerMode.VU_METERS -> {
-                            DualVuMeters(isPlaying = playbackState.isPlaying, accentColor = accent)
+                            DualVuMeters(
+                                isPlaying = playbackState.isPlaying,
+                                accentColor = accent,
+                                meterHeight = 68.dp,
+                            )
                             Spacer(Modifier.height(10.dp))
                         }
                         VisualizerMode.SPECTRUM, VisualizerMode.WAVEFORM -> {
@@ -341,7 +352,7 @@ fun NowPlayingScreen(
                                 mode = visualizerMode,
                                 isPlaying = playbackState.isPlaying,
                                 accentColor = accent,
-                                modifier = Modifier.fillMaxWidth().height(50.dp),
+                                modifier = Modifier.fillMaxWidth().height(48.dp),
                             )
                             Spacer(Modifier.height(10.dp))
                         }
@@ -354,7 +365,7 @@ fun NowPlayingScreen(
                         trackColor = Color(0x33FFFFFF),
                         modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(99.dp)),
                     )
-                    Spacer(Modifier.height(6.dp))
+                    Spacer(Modifier.height(4.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -363,7 +374,7 @@ fun NowPlayingScreen(
                         Text(formatDurationMs(playbackState.durationMs), style = MaterialTheme.typography.bodyMedium, color = AmpColors.TextSecondary)
                     }
 
-                    Spacer(Modifier.height(14.dp))
+                    Spacer(Modifier.height(10.dp))
 
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -404,7 +415,7 @@ fun NowPlayingScreen(
                         )
                     }
 
-                    Spacer(Modifier.height(16.dp))
+                    Spacer(Modifier.height(12.dp))
 
                     val sleepLabel = playbackState.sleepTimerRemainingSec?.let {
                         val m = (it + 59) / 60
@@ -412,6 +423,8 @@ fun NowPlayingScreen(
                     } ?: "Sleep"
 
                     LazyRow(
+                        modifier = Modifier.fillMaxWidth().height(46.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         contentPadding = PaddingValues(end = 16.dp),
                     ) {
