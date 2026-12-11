@@ -10,3 +10,7 @@
 .cxx/
 *.keystore
 *.jks
+
+GH
+GH.pub
+*.pub

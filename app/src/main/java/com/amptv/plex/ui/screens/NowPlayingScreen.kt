@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -399,47 +400,60 @@ fun NowPlayingScreen(
 
                 Spacer(Modifier.height(18.dp))
 
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    AmpPillButton(
-                        label = "Track Radio",
-                        icon = Icons.Rounded.Radio,
-                        accentColor = accent,
-                        onClick = { lastInteractionTick++; controller.startTrackRadio() },
-                    )
-                    AmpPillButton(
-                        label = "Up Next",
-                        icon = Icons.Rounded.QueueMusic,
-                        selected = sidePanel == SidePanel.QUEUE,
-                        accentColor = accent,
-                        onClick = {
-                            lastInteractionTick++
-                            sidePanel = if (sidePanel == SidePanel.QUEUE) SidePanel.NONE else SidePanel.QUEUE
-                        },
-                    )
-                    AmpPillButton(
-                        label = "Lyrics",
-                        icon = Icons.Rounded.Lyrics,
-                        selected = sidePanel == SidePanel.LYRICS,
-                        accentColor = accent,
-                        onClick = {
-                            lastInteractionTick++
-                            sidePanel = if (sidePanel == SidePanel.LYRICS) SidePanel.NONE else SidePanel.LYRICS
-                        },
-                    )
-                    AmpPillButton(
-                        label = "Viz",
-                        icon = Icons.Rounded.GraphicEq,
-                        selected = visualizerMode != VisualizerMode.OFF,
-                        accentColor = accent,
-                        onClick = { lastInteractionTick++; onCycleVisualizer() },
-                    )
-                    if (ambientEnabledSetting) {
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(end = 16.dp),
+                ) {
+                    item {
                         AmpPillButton(
-                            label = "Ambient",
-                            icon = Icons.Rounded.AutoAwesome,
+                            label = "Track Radio",
+                            icon = Icons.Rounded.Radio,
                             accentColor = accent,
-                            onClick = { ambientMode = true },
+                            onClick = { lastInteractionTick++; controller.startTrackRadio() },
                         )
+                    }
+                    item {
+                        AmpPillButton(
+                            label = "Up Next",
+                            icon = Icons.Rounded.QueueMusic,
+                            selected = sidePanel == SidePanel.QUEUE,
+                            accentColor = accent,
+                            onClick = {
+                                lastInteractionTick++
+                                sidePanel = if (sidePanel == SidePanel.QUEUE) SidePanel.NONE else SidePanel.QUEUE
+                            },
+                        )
+                    }
+                    item {
+                        AmpPillButton(
+                            label = "Lyrics",
+                            icon = Icons.Rounded.Lyrics,
+                            selected = sidePanel == SidePanel.LYRICS,
+                            accentColor = accent,
+                            onClick = {
+                                lastInteractionTick++
+                                sidePanel = if (sidePanel == SidePanel.LYRICS) SidePanel.NONE else SidePanel.LYRICS
+                            },
+                        )
+                    }
+                    item {
+                        AmpPillButton(
+                            label = "Viz",
+                            icon = Icons.Rounded.GraphicEq,
+                            selected = visualizerMode != VisualizerMode.OFF,
+                            accentColor = accent,
+                            onClick = { lastInteractionTick++; onCycleVisualizer() },
+                        )
+                    }
+                    if (ambientEnabledSetting) {
+                        item {
+                            AmpPillButton(
+                                label = "Ambient",
+                                icon = Icons.Rounded.AutoAwesome,
+                                accentColor = accent,
+                                onClick = { ambientMode = true },
+                            )
+                        }
                     }
                 }
             }
@@ -458,6 +472,7 @@ fun NowPlayingScreen(
                             playbackState = playbackState,
                             accent = accent,
                             onJump = { lastInteractionTick++; controller.jumpToQueueIndex(it) },
+                            onClearUpcoming = { lastInteractionTick++; controller.clearUpcomingQueue() },
                         )
                         SidePanel.LYRICS -> LyricsPanel(
                             playbackState = playbackState,
@@ -553,9 +568,27 @@ private fun QueuePanel(
     playbackState: PlaybackUiState,
     accent: Color,
     onJump: (Int) -> Unit,
+    onClearUpcoming: () -> Unit,
 ) {
     Column(Modifier.fillMaxSize().padding(20.dp)) {
-        Text("Up Next", style = MaterialTheme.typography.titleLarge, color = AmpColors.TextPrimary)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "Up Next (${playbackState.queue.size})",
+                style = MaterialTheme.typography.titleLarge,
+                color = AmpColors.TextPrimary,
+            )
+            if (playbackState.currentIndex in 0 until playbackState.queue.lastIndex) {
+                AmpPillButton(
+                    label = "Clear",
+                    accentColor = accent,
+                    onClick = onClearUpcoming,
+                )
+            }
+        }
         Spacer(Modifier.height(14.dp))
         LazyColumn(
             contentPadding = PaddingValues(bottom = 16.dp),

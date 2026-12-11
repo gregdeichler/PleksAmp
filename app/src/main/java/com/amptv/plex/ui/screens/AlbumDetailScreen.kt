@@ -22,10 +22,12 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.QueuePlayNext
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -40,6 +42,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -58,7 +61,8 @@ fun AlbumDetailScreen(
     onBack: () -> Unit,
     onOpenAlbum: (String) -> Unit,
     onPlayTracks: (List<PlexMetadata>, Int, Boolean) -> Unit,
-    onPlayNext: (List<PlexMetadata>) -> Unit,
+    onPlayNext: (List<PlexMetadata>, String?) -> Unit,
+    onAddToQueue: (List<PlexMetadata>, String?) -> Unit,
 ) {
     var album by remember { mutableStateOf<PlexMetadata?>(null) }
     var tracks by remember { mutableStateOf<List<PlexMetadata>>(emptyList()) }
@@ -90,22 +94,22 @@ fun AlbumDetailScreen(
             .padding(horizontal = 36.dp, vertical = 28.dp),
         horizontalArrangement = Arrangement.spacedBy(36.dp),
     ) {
-        Column(modifier = Modifier.width(280.dp)) {
+        Column(modifier = Modifier.width(292.dp)) {
             AmpPillButton(
                 label = "Back",
                 icon = Icons.AutoMirrored.Rounded.ArrowBack,
                 onClick = onBack,
             )
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(16.dp))
             AsyncImage(
                 model = repository.buildThumbUrl(album?.bestThumb, 640),
                 contentDescription = album?.title,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
-                    .size(250.dp)
+                    .size(236.dp)
                     .clip(RoundedCornerShape(18.dp)),
             )
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(14.dp))
             Text(
                 text = album?.title ?: "Album",
                 style = MaterialTheme.typography.headlineMedium,
@@ -118,7 +122,7 @@ fun AlbumDetailScreen(
                 style = MaterialTheme.typography.titleMedium,
                 color = AmpColors.TextSecondary,
             )
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(14.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 AmpPillButton(
                     label = "Play",
@@ -133,23 +137,32 @@ fun AlbumDetailScreen(
                 )
             }
             Spacer(Modifier.height(10.dp))
-            AmpPillButton(
-                label = "Play Next",
-                icon = Icons.Rounded.QueuePlayNext,
-                onClick = { onPlayNext(tracks) },
-            )
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                AmpPillButton(
+                    label = "Play Next",
+                    icon = Icons.Rounded.QueuePlayNext,
+                    onClick = { onPlayNext(tracks, album?.title) },
+                )
+                AmpPillButton(
+                    label = "Add Queue",
+                    icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                    onClick = { onAddToQueue(tracks, album?.title) },
+                )
+            }
         }
 
         LazyColumn(
             modifier = Modifier.weight(1f),
-            contentPadding = PaddingValues(bottom = 84.dp),
+            contentPadding = PaddingValues(bottom = 92.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             itemsIndexed(tracks, key = { _, t -> t.ratingKey }) { index, track ->
                 TrackRow(
                     index = track.index ?: (index + 1),
                     track = track,
-                    onClick = { onPlayTracks(tracks, index, false) },
+                    onPlay = { onPlayTracks(tracks, index, false) },
+                    onPlayNext = { onPlayNext(listOf(track), null) },
+                    onAddToQueue = { onAddToQueue(listOf(track), null) },
                 )
             }
 
@@ -183,51 +196,107 @@ fun AlbumDetailScreen(
 private fun TrackRow(
     index: Int,
     track: PlexMetadata,
+    onPlay: () -> Unit,
+    onPlayNext: () -> Unit,
+    onAddToQueue: () -> Unit,
+) {
+    var rowFocused by remember { mutableStateOf(false) }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Surface(
+            modifier = Modifier
+                .weight(1f)
+                .onFocusChanged { rowFocused = it.isFocused }
+                .clickable(onClick = onPlay)
+                .focusable(),
+            shape = RoundedCornerShape(12.dp),
+            color = if (rowFocused) AmpColors.SurfaceElevated else Color.Transparent,
+            border = if (rowFocused) BorderStroke(1.5.dp, AmpColors.Amber) else null,
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = index.toString().padStart(2, '0'),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = if (rowFocused) AmpColors.Amber else AmpColors.TextMuted,
+                    modifier = Modifier.width(34.dp),
+                )
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = track.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = AmpColors.TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (!track.grandparentTitle.isNullOrBlank()) {
+                        Text(
+                            text = track.grandparentTitle,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = AmpColors.TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                Text(
+                    text = formatDurationMs(track.duration ?: 0L),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (rowFocused) AmpColors.TextPrimary else AmpColors.TextMuted,
+                )
+            }
+        }
+
+        CompactQueueChip(
+            icon = Icons.Rounded.QueuePlayNext,
+            label = "Next",
+            onClick = onPlayNext,
+        )
+        CompactQueueChip(
+            icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
+            label = "Queue",
+            onClick = onAddToQueue,
+        )
+    }
+}
+
+@Composable
+private fun CompactQueueChip(
+    icon: ImageVector,
+    label: String,
     onClick: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
     Surface(
         modifier = Modifier
-            .fillMaxWidth()
             .onFocusChanged { focused = it.isFocused }
             .clickable(onClick = onClick)
             .focusable(),
-        shape = RoundedCornerShape(12.dp),
-        color = if (focused) AmpColors.SurfaceElevated else Color.Transparent,
-        border = if (focused) BorderStroke(1.5.dp, AmpColors.Amber) else null,
+        shape = RoundedCornerShape(10.dp),
+        color = if (focused) AmpColors.Amber else AmpColors.Surface,
+        border = BorderStroke(1.dp, if (focused) AmpColors.FocusBorder else AmpColors.Divider),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Text(
-                text = index.toString().padStart(2, '0'),
-                style = MaterialTheme.typography.titleMedium,
-                color = if (focused) AmpColors.Amber else AmpColors.TextMuted,
-                modifier = Modifier.width(36.dp),
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = if (focused) Color(0xFF121008) else AmpColors.TextSecondary,
+                modifier = Modifier.size(16.dp),
             )
-            Column(Modifier.weight(1f)) {
-                Text(
-                    text = track.title,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = AmpColors.TextPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (!track.grandparentTitle.isNullOrBlank()) {
-                    Text(
-                        text = track.grandparentTitle,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = AmpColors.TextSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
             Text(
-                text = formatDurationMs(track.duration ?: 0L),
-                style = MaterialTheme.typography.bodyMedium,
-                color = if (focused) AmpColors.TextPrimary else AmpColors.TextMuted,
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = if (focused) Color(0xFF121008) else AmpColors.TextSecondary,
             )
         }
     }

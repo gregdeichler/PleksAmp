@@ -54,6 +54,7 @@ data class PlaybackUiState(
     val palette: DynamicPalette = DynamicPalette(),
     val lyrics: List<LyricLine> = emptyList(),
     val currentStarRating: Int = 0,
+    val toastMessage: String? = null,
 )
 
 class PlaybackController(
@@ -167,7 +168,18 @@ class PlaybackController(
         }
     }
 
-    fun playNext(tracks: List<PlexMetadata>) {
+    private var toastJob: Job? = null
+
+    fun showToast(message: String) {
+        toastJob?.cancel()
+        _state.update { it.copy(toastMessage = message) }
+        toastJob = scope.launch {
+            delay(2600L)
+            _state.update { it.copy(toastMessage = null) }
+        }
+    }
+
+    fun playNext(tracks: List<PlexMetadata>, label: String? = null) {
         if (tracks.isEmpty()) return
         scope.launch {
             val ctrl = controller ?: return@launch
@@ -182,10 +194,12 @@ class PlaybackController(
             currentTrackList.addAll(insertIdx, tracks)
             ctrl.addMediaItems(insertIdx, mediaItems)
             syncFromPlayer()
+            val desc = label ?: if (tracks.size == 1) "\"${tracks.first().title}\"" else "${tracks.size} tracks"
+            showToast("Playing $desc next")
         }
     }
 
-    fun appendToQueue(tracks: List<PlexMetadata>) {
+    fun appendToQueue(tracks: List<PlexMetadata>, label: String? = null) {
         if (tracks.isEmpty()) return
         scope.launch {
             val ctrl = controller ?: return@launch
@@ -199,7 +213,20 @@ class PlaybackController(
             currentTrackList.addAll(tracks)
             ctrl.addMediaItems(mediaItems)
             syncFromPlayer()
+            val desc = label ?: if (tracks.size == 1) "\"${tracks.first().title}\"" else "${tracks.size} tracks"
+            showToast("Added $desc to Up Next queue")
         }
+    }
+
+    fun clearUpcomingQueue() {
+        val ctrl = controller ?: return
+        val currentIdx = ctrl.currentMediaItemIndex
+        if (currentIdx < 0 || currentIdx >= currentTrackList.lastIndex) return
+        val removeStart = currentIdx + 1
+        ctrl.removeMediaItems(removeStart, ctrl.mediaItemCount)
+        currentTrackList = currentTrackList.take(removeStart).toMutableList()
+        syncFromPlayer()
+        showToast("Cleared upcoming queue")
     }
 
     fun rateCurrentTrack(starsOutOf5: Int) {

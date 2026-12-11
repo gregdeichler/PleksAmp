@@ -5,11 +5,28 @@ import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
+import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.QueuePlayNext
+import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -20,11 +37,14 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
 import coil3.compose.setSingletonImageLoaderFactory
 import com.amptv.plex.audio.PlaybackController
 import com.amptv.plex.data.plex.PlexMetadata
 import com.amptv.plex.data.repository.PlexRepository
 import com.amptv.plex.ui.components.AmpNavRail
+import com.amptv.plex.ui.components.AmpPillButton
 import com.amptv.plex.ui.components.MiniPlayerBar
 import com.amptv.plex.ui.components.NavTab
 import com.amptv.plex.ui.screens.AlbumDetailScreen
@@ -137,12 +157,13 @@ private fun AmpTvRoot(
 
     var selectedTab by remember { mutableStateOf(NavTab.HOME) }
     var detailRoute by remember { mutableStateOf<DetailRoute?>(null) }
+    var pendingTrackAction by remember { mutableStateOf<PlexMetadata?>(null) }
 
-    BackHandler(enabled = detailRoute != null || selectedTab != NavTab.HOME) {
-        if (detailRoute != null) {
-            detailRoute = null
-        } else {
-            selectedTab = NavTab.HOME
+    BackHandler(enabled = pendingTrackAction != null || detailRoute != null || selectedTab != NavTab.HOME) {
+        when {
+            pendingTrackAction != null -> pendingTrackAction = null
+            detailRoute != null -> detailRoute = null
+            else -> selectedTab = NavTab.HOME
         }
     }
 
@@ -150,7 +171,17 @@ private fun AmpTvRoot(
         if (tracks.isEmpty()) return
         playbackController.playTracks(tracks, startIndex, shuffle)
         detailRoute = null
+        pendingTrackAction = null
         selectedTab = NavTab.NOW_PLAYING
+    }
+
+    fun handleTrackSelected(track: PlexMetadata) {
+        if (playbackState.currentTrack != null) {
+            // Music is already playing: offer Play Now / Play Next / Add to Queue!
+            pendingTrackAction = track
+        } else {
+            playTracksAndFocus(listOf(track), 0, false)
+        }
     }
 
     fun playStation(station: PlexMetadata) {
@@ -181,112 +212,224 @@ private fun AmpTvRoot(
         }
     }
 
-    Row(
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(AmpColors.Obsidian),
     ) {
-        AmpNavRail(
-            selectedTab = selectedTab,
-            hasActiveTrack = playbackState.currentTrack != null,
-            isPlaying = playbackState.isPlaying,
-            onSelectTab = { tab ->
-                detailRoute = null
-                selectedTab = tab
-            },
-        )
+        Row(modifier = Modifier.fillMaxSize()) {
+            AmpNavRail(
+                selectedTab = selectedTab,
+                hasActiveTrack = playbackState.currentTrack != null,
+                isPlaying = playbackState.isPlaying,
+                onSelectTab = { tab ->
+                    detailRoute = null
+                    pendingTrackAction = null
+                    selectedTab = tab
+                },
+            )
 
-        Box(modifier = Modifier.weight(1f).fillMaxSize()) {
-            val route = detailRoute
-            if (route != null) {
-                when (route) {
-                    is DetailRoute.Album -> AlbumDetailScreen(
-                        albumRatingKey = route.ratingKey,
-                        repository = repository,
-                        onBack = { detailRoute = null },
-                        onOpenAlbum = { detailRoute = DetailRoute.Album(it) },
-                        onPlayTracks = ::playTracksAndFocus,
-                        onPlayNext = { playbackController.playNext(it) },
-                    )
-                    is DetailRoute.Artist -> ArtistDetailScreen(
-                        session = activeSession,
-                        artistRatingKey = route.ratingKey,
-                        repository = repository,
-                        onBack = { detailRoute = null },
-                        onOpenAlbum = { detailRoute = DetailRoute.Album(it) },
-                        onPlayTracks = ::playTracksAndFocus,
-                    )
-                    DetailRoute.ProfileSwitch -> ProfileSwitchScreen(
-                        repository = repository,
-                        onBack = { detailRoute = null },
-                        onUserSwitched = {
-                            detailRoute = null
-                            selectedTab = NavTab.HOME
-                        },
-                    )
+            Box(modifier = Modifier.weight(1f).fillMaxSize()) {
+                val route = detailRoute
+                if (route != null) {
+                    when (route) {
+                        is DetailRoute.Album -> AlbumDetailScreen(
+                            albumRatingKey = route.ratingKey,
+                            repository = repository,
+                            onBack = { detailRoute = null },
+                            onOpenAlbum = { detailRoute = DetailRoute.Album(it) },
+                            onPlayTracks = ::playTracksAndFocus,
+                            onPlayNext = { tracks, label -> playbackController.playNext(tracks, label) },
+                            onAddToQueue = { tracks, label -> playbackController.appendToQueue(tracks, label) },
+                        )
+                        is DetailRoute.Artist -> ArtistDetailScreen(
+                            session = activeSession,
+                            artistRatingKey = route.ratingKey,
+                            repository = repository,
+                            onBack = { detailRoute = null },
+                            onOpenAlbum = { detailRoute = DetailRoute.Album(it) },
+                            onPlayTracks = ::playTracksAndFocus,
+                        )
+                        DetailRoute.ProfileSwitch -> ProfileSwitchScreen(
+                            repository = repository,
+                            onBack = { detailRoute = null },
+                            onUserSwitched = {
+                                detailRoute = null
+                                selectedTab = NavTab.HOME
+                            },
+                        )
+                    }
+                } else {
+                    when (selectedTab) {
+                        NavTab.HOME -> HomeScreen(
+                            session = activeSession,
+                            repository = repository,
+                            onOpenAlbum = { detailRoute = DetailRoute.Album(it) },
+                            onOpenArtist = { detailRoute = DetailRoute.Artist(it) },
+                            onPlayTrack = ::handleTrackSelected,
+                            onPlayStation = ::playStation,
+                        )
+                        NavTab.LIBRARY -> LibraryScreen(
+                            session = activeSession,
+                            repository = repository,
+                            onOpenAlbum = { detailRoute = DetailRoute.Album(it) },
+                            onOpenArtist = { detailRoute = DetailRoute.Artist(it) },
+                            onPlayPlaylist = ::playPlaylist,
+                        )
+                        NavTab.RADIO -> RadioScreen(
+                            session = activeSession,
+                            repository = repository,
+                            onPlayStation = ::playStation,
+                            onPlayTagMix = ::playTagMix,
+                        )
+                        NavTab.SEARCH -> SearchScreen(
+                            session = activeSession,
+                            repository = repository,
+                            onOpenAlbum = { detailRoute = DetailRoute.Album(it) },
+                            onOpenArtist = { detailRoute = DetailRoute.Artist(it) },
+                            onPlayTrack = ::handleTrackSelected,
+                        )
+                        NavTab.NOW_PLAYING -> NowPlayingScreen(
+                            playbackState = playbackState,
+                            controller = playbackController,
+                            ambientEnabledSetting = activeSession.ambientModeEnabled,
+                            visualizerMode = activeSession.visualizerMode,
+                            onCycleVisualizer = {
+                                scope.launch {
+                                    repository.setVisualizerMode(activeSession.visualizerMode.next())
+                                }
+                            },
+                        )
+                        NavTab.SETTINGS -> SettingsScreen(
+                            session = activeSession,
+                            repository = repository,
+                            onOpenProfileSwitch = { detailRoute = DetailRoute.ProfileSwitch },
+                            onSignedOut = {
+                                detailRoute = null
+                                selectedTab = NavTab.HOME
+                            },
+                        )
+                    }
                 }
-            } else {
-                when (selectedTab) {
-                    NavTab.HOME -> HomeScreen(
-                        session = activeSession,
-                        repository = repository,
-                        onOpenAlbum = { detailRoute = DetailRoute.Album(it) },
-                        onOpenArtist = { detailRoute = DetailRoute.Artist(it) },
-                        onPlayTrack = { playTracksAndFocus(listOf(it), 0, false) },
-                        onPlayStation = ::playStation,
-                    )
-                    NavTab.LIBRARY -> LibraryScreen(
-                        session = activeSession,
-                        repository = repository,
-                        onOpenAlbum = { detailRoute = DetailRoute.Album(it) },
-                        onOpenArtist = { detailRoute = DetailRoute.Artist(it) },
-                        onPlayPlaylist = ::playPlaylist,
-                    )
-                    NavTab.RADIO -> RadioScreen(
-                        session = activeSession,
-                        repository = repository,
-                        onPlayStation = ::playStation,
-                        onPlayTagMix = ::playTagMix,
-                    )
-                    NavTab.SEARCH -> SearchScreen(
-                        session = activeSession,
-                        repository = repository,
-                        onOpenAlbum = { detailRoute = DetailRoute.Album(it) },
-                        onOpenArtist = { detailRoute = DetailRoute.Artist(it) },
-                        onPlayTrack = { playTracksAndFocus(listOf(it), 0, false) },
-                    )
-                    NavTab.NOW_PLAYING -> NowPlayingScreen(
+
+                if (playbackState.currentTrack != null && selectedTab != NavTab.NOW_PLAYING && detailRoute != DetailRoute.ProfileSwitch) {
+                    MiniPlayerBar(
                         playbackState = playbackState,
-                        controller = playbackController,
-                        ambientEnabledSetting = activeSession.ambientModeEnabled,
-                        visualizerMode = activeSession.visualizerMode,
-                        onCycleVisualizer = {
-                            scope.launch {
-                                repository.setVisualizerMode(activeSession.visualizerMode.next())
-                            }
-                        },
-                    )
-                    NavTab.SETTINGS -> SettingsScreen(
-                        session = activeSession,
-                        repository = repository,
-                        onOpenProfileSwitch = { detailRoute = DetailRoute.ProfileSwitch },
-                        onSignedOut = {
+                        onOpenNowPlaying = {
                             detailRoute = null
-                            selectedTab = NavTab.HOME
+                            selectedTab = NavTab.NOW_PLAYING
                         },
+                        onTogglePlayPause = { playbackController.togglePlayPause() },
+                        modifier = Modifier.align(Alignment.BottomCenter),
                     )
                 }
             }
+        }
 
-            if (playbackState.currentTrack != null && selectedTab != NavTab.NOW_PLAYING && detailRoute != DetailRoute.ProfileSwitch) {
-                MiniPlayerBar(
-                    playbackState = playbackState,
-                    onOpenNowPlaying = {
-                        detailRoute = null
-                        selectedTab = NavTab.NOW_PLAYING
-                    },
-                    onTogglePlayPause = { playbackController.togglePlayPause() },
-                    modifier = Modifier.align(Alignment.BottomCenter),
+        // Track quick-action overlay when selecting a song while music is already playing
+        val chosenTrack = pendingTrackAction
+        if (chosenTrack != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xBB050608)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = AmpColors.SurfaceElevated,
+                    border = BorderStroke(1.5.dp, playbackState.palette.accent.copy(alpha = 0.7f)),
+                    shadowElevation = 24.dp,
+                ) {
+                    Column(
+                        modifier = Modifier.padding(28.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text(
+                            text = chosenTrack.title,
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = AmpColors.TextPrimary,
+                        )
+                        Text(
+                            text = listOfNotNull(chosenTrack.grandparentTitle, chosenTrack.parentTitle).joinToString(" • "),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = AmpColors.TextSecondary,
+                        )
+                        Spacer(Modifier.height(22.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            AmpPillButton(
+                                label = "Play Now",
+                                icon = Icons.Rounded.PlayArrow,
+                                selected = true,
+                                onClick = { playTracksAndFocus(listOf(chosenTrack), 0, false) },
+                            )
+                            AmpPillButton(
+                                label = "Play Next",
+                                icon = Icons.Rounded.QueuePlayNext,
+                                onClick = {
+                                    playbackController.playNext(listOf(chosenTrack))
+                                    pendingTrackAction = null
+                                },
+                            )
+                            AmpPillButton(
+                                label = "Add to Queue",
+                                icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                                onClick = {
+                                    playbackController.appendToQueue(listOf(chosenTrack))
+                                    pendingTrackAction = null
+                                },
+                            )
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            AmpPillButton(
+                                label = "Track Radio",
+                                icon = Icons.Rounded.Radio,
+                                onClick = {
+                                    pendingTrackAction = null
+                                    scope.launch {
+                                        val sim = repository.getSonicallySimilarTracks(chosenTrack.ratingKey)
+                                        playTracksAndFocus(listOf(chosenTrack) + sim, 0, false)
+                                    }
+                                },
+                            )
+                            if (!chosenTrack.parentRatingKey.isNullOrBlank()) {
+                                AmpPillButton(
+                                    label = "Go to Album",
+                                    icon = Icons.Rounded.Album,
+                                    onClick = {
+                                        pendingTrackAction = null
+                                        detailRoute = DetailRoute.Album(chosenTrack.parentRatingKey)
+                                    },
+                                )
+                            }
+                            AmpPillButton(
+                                label = "Cancel",
+                                icon = Icons.Rounded.Close,
+                                onClick = { pendingTrackAction = null },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Floating queue toast confirmation
+        val toast = playbackState.toastMessage
+        if (!toast.isNullOrBlank()) {
+            Surface(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 24.dp, end = 36.dp),
+                shape = RoundedCornerShape(999.dp),
+                color = AmpColors.Amber,
+                shadowElevation = 12.dp,
+            ) {
+                Text(
+                    text = toast,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = Color(0xFF121008),
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
                 )
             }
         }

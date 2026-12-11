@@ -257,7 +257,7 @@ fun AmpPillButton(
         border = if (isFocused) BorderStroke(2.dp, AmpColors.FocusBorder) else BorderStroke(1.dp, AmpColors.Divider),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+            modifier = Modifier.padding(horizontal = 15.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -274,6 +274,7 @@ fun AmpPillButton(
                 style = MaterialTheme.typography.titleMedium,
                 color = contentColor,
                 maxLines = 1,
+                softWrap = false,
             )
         }
     }
