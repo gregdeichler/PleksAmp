@@ -10,6 +10,7 @@ import com.amptv.plex.audio.PlaybackController
 import com.amptv.plex.data.local.AmpDatabase
 import com.amptv.plex.data.local.AuthStore
 import com.amptv.plex.data.repository.PlexRepository
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import okio.Path.Companion.toOkioPath
 import java.io.File
@@ -17,7 +18,9 @@ import java.util.concurrent.TimeUnit
 
 class AmpTvApplication : Application() {
 
-    lateinit var okHttpClient: OkHttpClient
+    lateinit var apiOkHttpClient: OkHttpClient
+        private set
+    lateinit var imageOkHttpClient: OkHttpClient
         private set
     lateinit var imageLoader: ImageLoader
         private set
@@ -33,25 +36,42 @@ class AmpTvApplication : Application() {
     override fun onCreate() {
         super.onCreate()
 
-        okHttpClient = OkHttpClient.Builder()
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(20, TimeUnit.SECONDS)
+        // Dedicated dispatcher for Plex JSON API calls so artwork transcodes NEVER starve library browsing
+        val apiDispatcher = Dispatcher().apply {
+            maxRequests = 32
+            maxRequestsPerHost = 12
+        }
+        apiOkHttpClient = OkHttpClient.Builder()
+            .dispatcher(apiDispatcher)
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .build()
+
+        // Separate, capped dispatcher for Coil image transcodes so modest TV boxes & Plex servers stay snappy
+        val imageDispatcher = Dispatcher().apply {
+            maxRequests = 16
+            maxRequestsPerHost = 4
+        }
+        imageOkHttpClient = OkHttpClient.Builder()
+            .dispatcher(imageDispatcher)
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
             .build()
 
         // Tuned for modest RAM (2-3GB) Google TV cable boxes like Verizon Fios TV+
         imageLoader = ImageLoader.Builder(this)
             .components {
-                add(OkHttpNetworkFetcherFactory(callFactory = { okHttpClient }))
+                add(OkHttpNetworkFetcherFactory(callFactory = { imageOkHttpClient }))
             }
             .memoryCache {
                 MemoryCache.Builder()
-                    .maxSizePercent(this, 0.18)
+                    .maxSizePercent(this, 0.12)
                     .build()
             }
             .diskCache {
                 DiskCache.Builder()
                     .directory(File(cacheDir, "artwork_cache").toOkioPath())
-                    .maxSizeBytes(96L * 1024L * 1024L)
+                    .maxSizeBytes(48L * 1024L * 1024L)
                     .build()
             }
             .build()
@@ -63,7 +83,7 @@ class AmpTvApplication : Application() {
         ).fallbackToDestructiveMigration().build()
 
         authStore = AuthStore(this)
-        repository = PlexRepository(authStore, database, okHttpClient)
+        repository = PlexRepository(authStore, database, apiOkHttpClient)
         playbackController = PlaybackController(this, repository, imageLoader)
     }
 }

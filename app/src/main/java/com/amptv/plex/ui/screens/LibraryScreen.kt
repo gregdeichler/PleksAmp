@@ -57,7 +57,7 @@ private enum class LibraryFilter(val label: String, val icon: ImageVector) {
     COLLECTIONS("Collections", Icons.Rounded.CollectionsBookmark),
 }
 
-private const val PAGE_SIZE = 120
+private const val PAGE_SIZE = 60
 
 @Composable
 fun LibraryScreen(
@@ -287,7 +287,7 @@ fun LibraryScreen(
                         AmpMediaCard(
                             title = item.title.ifBlank { "Untitled" },
                             subtitle = sub,
-                            imageUrl = repository.buildThumbUrl(item.bestThumb, 360),
+                            imageUrl = repository.buildThumbUrl(item.bestThumb, 220),
                             circularImage = item.type == "artist",
                             onClick = { onOpenItem(item) },
                         )

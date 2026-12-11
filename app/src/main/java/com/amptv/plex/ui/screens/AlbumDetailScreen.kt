@@ -75,6 +75,7 @@ fun AlbumDetailScreen(
     LaunchedEffect(albumRatingKey, retryTick) {
         loading = true
         errorMessage = null
+        similarAlbums = emptyList()
         val result = runCatching { repository.getAlbumWithTracks(albumRatingKey) }
         result.onSuccess { pair ->
             album = pair.first
@@ -85,11 +86,15 @@ fun AlbumDetailScreen(
         }.onFailure { err ->
             errorMessage = err.message ?: "Unable to load album"
         }
+        loading = false
+    }
+
+    // Load sonically similar albums asynchronously so tracks appear immediately
+    LaunchedEffect(albumRatingKey, retryTick) {
         similarAlbums = runCatching {
             repository.getSonicallySimilarAlbums(albumRatingKey)
                 .filter { it.type == "album" && it.resolvedRatingKey.isNotBlank() && it.resolvedRatingKey != albumRatingKey }
         }.getOrDefault(emptyList())
-        loading = false
     }
 
     if (loading) {
