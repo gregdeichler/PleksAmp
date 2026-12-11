@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -25,6 +24,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.QueuePlayNext
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -34,6 +34,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -68,16 +69,26 @@ fun AlbumDetailScreen(
     var tracks by remember { mutableStateOf<List<PlexMetadata>>(emptyList()) }
     var similarAlbums by remember { mutableStateOf<List<PlexMetadata>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+    var retryTick by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(albumRatingKey) {
+    LaunchedEffect(albumRatingKey, retryTick) {
         loading = true
-        val pair = runCatching { repository.getAlbumWithTracks(albumRatingKey) }.getOrNull()
-        if (pair != null) {
+        errorMessage = null
+        val result = runCatching { repository.getAlbumWithTracks(albumRatingKey) }
+        result.onSuccess { pair ->
             album = pair.first
             tracks = pair.second
+            if (pair.first == null && pair.second.isEmpty()) {
+                errorMessage = "No tracks found for this album"
+            }
+        }.onFailure { err ->
+            errorMessage = err.message ?: "Unable to load album"
         }
-        similarAlbums = repository.getSonicallySimilarAlbums(albumRatingKey)
-            .filter { it.type == "album" && it.ratingKey != albumRatingKey }
+        similarAlbums = runCatching {
+            repository.getSonicallySimilarAlbums(albumRatingKey)
+                .filter { it.type == "album" && it.resolvedRatingKey.isNotBlank() && it.resolvedRatingKey != albumRatingKey }
+        }.getOrDefault(emptyList())
         loading = false
     }
 
@@ -86,6 +97,43 @@ fun AlbumDetailScreen(
             CircularProgressIndicator(color = AmpColors.Amber)
         }
         return
+    }
+
+    if (errorMessage != null && tracks.isEmpty()) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    text = album?.title ?: "Couldn't load album",
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = AmpColors.TextPrimary,
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = errorMessage ?: "",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = AmpColors.TextSecondary,
+                )
+                Spacer(Modifier.height(18.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    AmpPillButton(
+                        label = "Retry",
+                        icon = Icons.Rounded.Refresh,
+                        selected = true,
+                        onClick = { retryTick++ },
+                    )
+                    AmpPillButton(
+                        label = "Go Back",
+                        icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                        onClick = onBack,
+                    )
+                }
+            }
+        }
+        return
+    }
+
+    val hasMultipleDiscs = remember(tracks) {
+        tracks.mapNotNull { it.parentIndex }.distinct().size > 1
     }
 
     Row(
@@ -102,7 +150,7 @@ fun AlbumDetailScreen(
             )
             Spacer(Modifier.height(16.dp))
             AsyncImage(
-                model = repository.buildThumbUrl(album?.bestThumb, 640),
+                model = repository.buildThumbUrl(album?.bestThumb ?: tracks.firstOrNull()?.bestThumb, 640),
                 contentDescription = album?.title,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
@@ -111,14 +159,15 @@ fun AlbumDetailScreen(
             )
             Spacer(Modifier.height(14.dp))
             Text(
-                text = album?.title ?: "Album",
+                text = album?.title ?: tracks.firstOrNull()?.parentTitle ?: "Album",
                 style = MaterialTheme.typography.headlineMedium,
                 color = AmpColors.TextPrimary,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                text = listOfNotNull(album?.parentTitle, album?.year?.toString()).joinToString(" • "),
+                text = listOfNotNull(album?.parentTitle ?: tracks.firstOrNull()?.grandparentTitle, album?.year?.toString())
+                    .joinToString(" • "),
                 style = MaterialTheme.typography.titleMedium,
                 color = AmpColors.TextSecondary,
             )
@@ -156,7 +205,20 @@ fun AlbumDetailScreen(
             contentPadding = PaddingValues(bottom = 92.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            itemsIndexed(tracks, key = { _, t -> t.ratingKey }) { index, track ->
+            itemsIndexed(
+                items = tracks,
+                key = { idx, t -> "trk_${idx}_${t.resolvedRatingKey}_${t.title}" },
+            ) { index, track ->
+                val disc = track.parentIndex ?: 1
+                val prevDisc = if (index > 0) (tracks[index - 1].parentIndex ?: 1) else -1
+                if (hasMultipleDiscs && disc != prevDisc) {
+                    Text(
+                        text = "DISC $disc",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = AmpColors.Amber,
+                        modifier = Modifier.padding(top = if (index == 0) 0.dp else 12.dp, bottom = 4.dp, start = 14.dp),
+                    )
+                }
                 TrackRow(
                     index = track.index ?: (index + 1),
                     track = track,
@@ -167,7 +229,7 @@ fun AlbumDetailScreen(
             }
 
             if (similarAlbums.isNotEmpty()) {
-                item {
+                item(key = "similar_albums_section") {
                     Spacer(Modifier.height(24.dp))
                     Text(
                         text = "Sonically Similar Albums",
@@ -176,13 +238,16 @@ fun AlbumDetailScreen(
                     )
                     Spacer(Modifier.height(12.dp))
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                        items(similarAlbums, key = { "sim_${it.ratingKey}" }) { sim ->
+                        itemsIndexed(
+                            items = similarAlbums,
+                            key = { idx, sim -> "sim_${idx}_${sim.resolvedRatingKey}" },
+                        ) { _, sim ->
                             AmpMediaCard(
                                 title = sim.title,
                                 subtitle = sim.parentTitle ?: sim.year?.toString().orEmpty(),
                                 imageUrl = repository.buildThumbUrl(sim.bestThumb, 320),
                                 cardWidth = 148.dp,
-                                onClick = { onOpenAlbum(sim.ratingKey) },
+                                onClick = { onOpenAlbum(sim.resolvedRatingKey) },
                             )
                         }
                     }

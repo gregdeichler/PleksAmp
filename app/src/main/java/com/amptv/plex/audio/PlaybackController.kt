@@ -7,6 +7,7 @@ import android.os.Bundle
 import androidx.compose.ui.graphics.Color
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
@@ -15,6 +16,7 @@ import coil3.ImageLoader
 import coil3.request.ImageRequest
 import coil3.request.allowHardware
 import coil3.toBitmap
+import com.amptv.plex.data.local.DjMode
 import com.amptv.plex.data.plex.LyricLine
 import com.amptv.plex.data.plex.PlexMetadata
 import com.amptv.plex.data.repository.PlexRepository
@@ -37,6 +39,14 @@ data class DynamicPalette(
     val primary: Color = Color(0xFF1F2638),
     val secondary: Color = Color(0xFF0E121B),
     val accent: Color = Color(0xFFE5A00D),
+    val glow: Color = Color(0xFF3E2D12),
+)
+
+data class SignalPathInfo(
+    val sourceFormat: String = "—",
+    val transport: String = "Direct Play",
+    val loudnessGain: String = "Unity (0.0 dB)",
+    val outputEngine: String = "Media3 ExoPlayer • Stereo DSP",
 )
 
 data class PlaybackUiState(
@@ -54,6 +64,9 @@ data class PlaybackUiState(
     val palette: DynamicPalette = DynamicPalette(),
     val lyrics: List<LyricLine> = emptyList(),
     val currentStarRating: Int = 0,
+    val djMode: DjMode = DjMode.OFF,
+    val sleepTimerRemainingSec: Int? = null,
+    val signalPath: SignalPathInfo = SignalPathInfo(),
     val toastMessage: String? = null,
 )
 
@@ -65,8 +78,11 @@ class PlaybackController(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var controller: MediaController? = null
     private var tickerJob: Job? = null
+    private var toastJob: Job? = null
+    private var sleepJob: Job? = null
     private var currentTrackList: MutableList<PlexMetadata> = mutableListOf()
     private var lastTimelineReportMs: Long = 0L
+    private var lastDjHandledTrackKey: String? = null
 
     private val _state = MutableStateFlow(PlaybackUiState())
     val state: StateFlow<PlaybackUiState> = _state.asStateFlow()
@@ -74,12 +90,14 @@ class PlaybackController(
     fun connect() {
         if (controller != null) return
         scope.launch {
-            val token = SessionToken(context, ComponentName(context, AmpPlaybackService::class.java))
-            val mediaController = MediaController.Builder(context, token).buildAsync().await()
-            controller = mediaController
-            mediaController.addListener(playerListener)
-            syncFromPlayer()
-            startTicker()
+            runCatching {
+                val token = SessionToken(context, ComponentName(context, AmpPlaybackService::class.java))
+                val mediaController = MediaController.Builder(context, token).buildAsync().await()
+                controller = mediaController
+                mediaController.addListener(playerListener)
+                syncFromPlayer()
+                startTicker()
+            }
         }
     }
 
@@ -98,12 +116,24 @@ class PlaybackController(
             }
         }
 
+        override fun onPlayerError(error: PlaybackException) {
+            AudioSpectrumBus.reset()
+            showToast("Skipped unplayable track (${error.errorCodeName})")
+            val ctrl = controller
+            if (ctrl != null && ctrl.hasNextMediaItem()) {
+                ctrl.seekToNextMediaItem()
+                ctrl.prepare()
+                ctrl.play()
+            }
+        }
+
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             syncFromPlayer()
             val track = currentTrackList.getOrNull(controller?.currentMediaItemIndex ?: -1)
             if (track != null) {
                 loadPaletteAndLyrics(track)
                 reportTimelineNow("playing")
+                runGuestDjIfNeeded(track)
             }
         }
 
@@ -137,38 +167,25 @@ class PlaybackController(
             .build()
 
         return MediaItem.Builder()
-            .setMediaId(track.ratingKey)
+            .setMediaId(track.resolvedRatingKey)
             .setUri(streamUrl)
             .setMediaMetadata(metadata)
             .build()
     }
 
-    fun playTracks(tracks: List<PlexMetadata>, startIndex: Int = 0, shuffle: Boolean = false) {
-        if (tracks.isEmpty()) return
-        scope.launch {
-            val ctrl = controller ?: run {
-                connect()
-                delay(250)
-                controller ?: return@launch
+    private suspend fun hydrateAndBuildPairs(
+        tracks: List<PlexMetadata>,
+        loudnessEnabled: Boolean,
+    ): List<Pair<PlexMetadata, MediaItem>> {
+        val hydrated = withContext(Dispatchers.IO) {
+            tracks.map { t ->
+                if (t.primaryPart == null) repository.hydrateTrackIfNeeded(t) else t
             }
-            val session = repository.sessionFlow.first()
-            currentTrackList = tracks.toMutableList()
-
-            val mediaItems = tracks.mapNotNull { buildMediaItem(it, session.loudnessLevelingEnabled) }
-            if (mediaItems.isEmpty()) return@launch
-
-            ctrl.shuffleModeEnabled = shuffle
-            ctrl.setMediaItems(mediaItems, startIndex.coerceIn(0, mediaItems.lastIndex), 0L)
-            ctrl.prepare()
-            ctrl.play()
-
-            val activeTrack = tracks[startIndex.coerceIn(0, tracks.lastIndex)]
-            syncFromPlayer()
-            loadPaletteAndLyrics(activeTrack)
+        }
+        return hydrated.mapNotNull { t ->
+            buildMediaItem(t, loudnessEnabled)?.let { t to it }
         }
     }
-
-    private var toastJob: Job? = null
 
     fun showToast(message: String) {
         toastJob?.cancel()
@@ -176,6 +193,44 @@ class PlaybackController(
         toastJob = scope.launch {
             delay(2600L)
             _state.update { it.copy(toastMessage = null) }
+        }
+    }
+
+    fun playTracks(tracks: List<PlexMetadata>, startIndex: Int = 0, shuffle: Boolean = false) {
+        if (tracks.isEmpty()) return
+        scope.launch {
+            val ctrl = controller ?: run {
+                connect()
+                delay(300)
+                controller ?: return@launch
+            }
+            val session = repository.sessionFlow.first()
+            val targetKey = tracks.getOrNull(startIndex)?.resolvedRatingKey
+            val pairs = hydrateAndBuildPairs(tracks, session.loudnessLevelingEnabled)
+            if (pairs.isEmpty()) {
+                showToast("No playable audio streams found")
+                return@launch
+            }
+
+            currentTrackList = pairs.map { it.first }.toMutableList()
+            val mediaItems = pairs.map { it.second }
+            val resolvedStart = if (!targetKey.isNullOrBlank()) {
+                currentTrackList.indexOfFirst { it.resolvedRatingKey == targetKey }
+                    .takeIf { it >= 0 } ?: startIndex.coerceIn(0, mediaItems.lastIndex)
+            } else {
+                startIndex.coerceIn(0, mediaItems.lastIndex)
+            }
+
+            ctrl.volume = 1f
+            ctrl.shuffleModeEnabled = shuffle
+            ctrl.setMediaItems(mediaItems, resolvedStart, 0L)
+            ctrl.prepare()
+            ctrl.play()
+
+            val activeTrack = currentTrackList[resolvedStart]
+            syncFromPlayer()
+            loadPaletteAndLyrics(activeTrack)
+            runGuestDjIfNeeded(activeTrack)
         }
     }
 
@@ -188,13 +243,16 @@ class PlaybackController(
                 return@launch
             }
             val session = repository.sessionFlow.first()
+            val pairs = hydrateAndBuildPairs(tracks, session.loudnessLevelingEnabled)
+            if (pairs.isEmpty()) {
+                showToast("No playable audio streams found")
+                return@launch
+            }
             val insertIdx = (ctrl.currentMediaItemIndex + 1).coerceIn(0, currentTrackList.size)
-            val mediaItems = tracks.mapNotNull { buildMediaItem(it, session.loudnessLevelingEnabled) }
-            if (mediaItems.isEmpty()) return@launch
-            currentTrackList.addAll(insertIdx, tracks)
-            ctrl.addMediaItems(insertIdx, mediaItems)
+            currentTrackList.addAll(insertIdx, pairs.map { it.first })
+            ctrl.addMediaItems(insertIdx, pairs.map { it.second })
             syncFromPlayer()
-            val desc = label ?: if (tracks.size == 1) "\"${tracks.first().title}\"" else "${tracks.size} tracks"
+            val desc = label ?: if (pairs.size == 1) "\"${pairs.first().first.title}\"" else "${pairs.size} tracks"
             showToast("Playing $desc next")
         }
     }
@@ -208,12 +266,15 @@ class PlaybackController(
                 return@launch
             }
             val session = repository.sessionFlow.first()
-            val mediaItems = tracks.mapNotNull { buildMediaItem(it, session.loudnessLevelingEnabled) }
-            if (mediaItems.isEmpty()) return@launch
-            currentTrackList.addAll(tracks)
-            ctrl.addMediaItems(mediaItems)
+            val pairs = hydrateAndBuildPairs(tracks, session.loudnessLevelingEnabled)
+            if (pairs.isEmpty()) {
+                showToast("No playable audio streams found")
+                return@launch
+            }
+            currentTrackList.addAll(pairs.map { it.first })
+            ctrl.addMediaItems(pairs.map { it.second })
             syncFromPlayer()
-            val desc = label ?: if (tracks.size == 1) "\"${tracks.first().title}\"" else "${tracks.size} tracks"
+            val desc = label ?: if (pairs.size == 1) "\"${pairs.first().first.title}\"" else "${pairs.size} tracks"
             showToast("Added $desc to Up Next queue")
         }
     }
@@ -227,6 +288,105 @@ class PlaybackController(
         currentTrackList = currentTrackList.take(removeStart).toMutableList()
         syncFromPlayer()
         showToast("Cleared upcoming queue")
+    }
+
+    fun cycleDjMode() {
+        val next = _state.value.djMode.next()
+        _state.update { it.copy(djMode = next) }
+        showToast("${next.label}: ${next.subtitle}")
+        val active = _state.value.currentTrack
+        if (next != DjMode.OFF && active != null) {
+            lastDjHandledTrackKey = null
+            runGuestDjIfNeeded(active)
+        }
+    }
+
+    private fun runGuestDjIfNeeded(track: PlexMetadata) {
+        val mode = _state.value.djMode
+        if (mode == DjMode.OFF || lastDjHandledTrackKey == track.ratingKey) return
+        lastDjHandledTrackKey = track.ratingKey
+
+        scope.launch {
+            val ctrl = controller ?: return@launch
+            val existingKeys = currentTrackList.map { it.ratingKey }.toSet()
+            val session = repository.sessionFlow.first()
+            val sectionId = session.musicSectionId ?: return@launch
+            val currentIdx = ctrl.currentMediaItemIndex
+
+            val picks: List<PlexMetadata> = withContext(Dispatchers.IO) {
+                when (mode) {
+                    DjMode.STRETCH -> repository.getSonicallySimilarTracks(track.ratingKey)
+                        .filter { it.ratingKey !in existingKeys }
+                        .take(1)
+                    DjMode.FREEZE -> {
+                        val remaining = currentTrackList.lastIndex - currentIdx
+                        if (remaining <= 2) {
+                            repository.getSonicallySimilarTracks(track.ratingKey)
+                                .filter { it.ratingKey !in existingKeys }
+                                .take(4)
+                        } else emptyList()
+                    }
+                    DjMode.TWOFER -> {
+                        val artistId = track.grandparentRatingKey
+                        if (!artistId.isNullOrBlank()) {
+                            repository.getArtistTopTracks(sectionId, artistId)
+                                .filter { it.ratingKey !in existingKeys }
+                                .shuffled()
+                                .take(1)
+                        } else emptyList()
+                    }
+                    DjMode.OFF -> emptyList()
+                }
+            }
+
+            if (picks.isNotEmpty()) {
+                val pairs = hydrateAndBuildPairs(picks, session.loudnessLevelingEnabled)
+                if (pairs.isEmpty()) return@launch
+                if (mode == DjMode.FREEZE) {
+                    currentTrackList.addAll(pairs.map { it.first })
+                    ctrl.addMediaItems(pairs.map { it.second })
+                } else {
+                    val insertIdx = (ctrl.currentMediaItemIndex + 1).coerceIn(0, currentTrackList.size)
+                    currentTrackList.addAll(insertIdx, pairs.map { it.first })
+                    ctrl.addMediaItems(insertIdx, pairs.map { it.second })
+                }
+                syncFromPlayer()
+            }
+        }
+    }
+
+    fun cycleSleepTimer() {
+        val currentMin = (_state.value.sleepTimerRemainingSec ?: 0) / 60
+        val nextMin = when {
+            _state.value.sleepTimerRemainingSec == null -> 15
+            currentMin <= 15 -> 30
+            currentMin <= 30 -> 60
+            else -> null
+        }
+        sleepJob?.cancel()
+        if (nextMin == null) {
+            _state.update { it.copy(sleepTimerRemainingSec = null) }
+            controller?.volume = 1f
+            showToast("Sleep timer off")
+            return
+        }
+        var remainingSec = nextMin * 60
+        _state.update { it.copy(sleepTimerRemainingSec = remainingSec) }
+        showToast("Sleep timer set for $nextMin min")
+        sleepJob = scope.launch {
+            while (remainingSec > 0 && isActive) {
+                delay(1000L)
+                remainingSec--
+                _state.update { it.copy(sleepTimerRemainingSec = remainingSec) }
+                if (remainingSec in 1..10) {
+                    controller?.volume = (remainingSec / 10f).coerceIn(0.05f, 1f)
+                }
+            }
+            controller?.pause()
+            controller?.volume = 1f
+            _state.update { it.copy(sleepTimerRemainingSec = null) }
+            showToast("Sleep timer paused playback")
+        }
     }
 
     fun rateCurrentTrack(starsOutOf5: Int) {
@@ -258,11 +418,16 @@ class PlaybackController(
         if (ctrl.currentPosition > 4000L) ctrl.seekTo(0L) else ctrl.seekToPrevious()
     }
 
-    fun seekBy(deltaMs: Long) {
+    fun seekTo(positionMs: Long) {
         val ctrl = controller ?: return
-        val target = (ctrl.currentPosition + deltaMs).coerceIn(0L, ctrl.duration.coerceAtLeast(0L))
+        val target = positionMs.coerceIn(0L, ctrl.duration.coerceAtLeast(0L))
         ctrl.seekTo(target)
         syncFromPlayer()
+    }
+
+    fun seekBy(deltaMs: Long) {
+        val ctrl = controller ?: return
+        seekTo(ctrl.currentPosition + deltaMs)
     }
 
     fun jumpToQueueIndex(index: Int) {
@@ -293,6 +458,9 @@ class PlaybackController(
             val similar = repository.getSonicallySimilarTracks(track.ratingKey)
             if (similar.isNotEmpty()) {
                 playTracks(listOf(track) + similar, startIndex = 0, shuffle = false)
+                showToast("Started Track Radio from \"${track.title}\"")
+            } else {
+                showToast("No Sonic Analysis matches found for this track")
             }
         }
     }
@@ -301,6 +469,13 @@ class PlaybackController(
         val ctrl = controller ?: return
         val idx = ctrl.currentMediaItemIndex
         val track = currentTrackList.getOrNull(idx)
+        val gainStr = track?.audioStream?.gain?.toFloatOrNull()?.let { String.format("%+.1f dB ReplayGain", it) } ?: "Unity (0.0 dB)"
+        val signalPath = SignalPathInfo(
+            sourceFormat = track?.audioQualityLabel?.ifBlank { "Lossless Stream" } ?: "—",
+            transport = "Direct Play • Gapless",
+            loudnessGain = gainStr,
+            outputEngine = "Media3 ExoPlayer • Stereo DSP",
+        )
         _state.update { prev ->
             prev.copy(
                 currentTrack = track,
@@ -315,6 +490,7 @@ class PlaybackController(
                 audioBadge = track?.audioQualityLabel ?: prev.audioBadge,
                 artworkUrl = track?.let { repository.buildThumbUrl(it.bestThumb, 720) } ?: prev.artworkUrl,
                 currentStarRating = track?.starRating ?: 0,
+                signalPath = signalPath,
             )
         }
     }
@@ -374,12 +550,14 @@ class PlaybackController(
                     val primaryInt = p.getDarkVibrantColor(p.getDarkMutedColor(0xFF1F2638.toInt()))
                     val secondaryInt = p.getDarkMutedColor(0xFF0E121B.toInt())
                     val accentInt = p.getVibrantColor(p.getLightVibrantColor(0xFFE5A00D.toInt()))
+                    val glowInt = p.getMutedColor(p.getVibrantColor(0xFF3E2D12.toInt()))
                     _state.update {
                         it.copy(
                             palette = DynamicPalette(
                                 primary = Color(primaryInt),
                                 secondary = Color(secondaryInt),
                                 accent = Color(accentInt),
+                                glow = Color(glowInt),
                             )
                         )
                     }
@@ -390,6 +568,8 @@ class PlaybackController(
 
     fun release() {
         tickerJob?.cancel()
+        sleepJob?.cancel()
+        toastJob?.cancel()
         controller?.release()
         controller = null
     }

@@ -10,17 +10,19 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Mood
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -48,13 +50,14 @@ fun RadioScreen(
     var styles by remember { mutableStateOf<List<PlexSection>>(emptyList()) }
     var decades by remember { mutableStateOf<List<PlexSection>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
+    var retryTick by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(sectionId) {
+    LaunchedEffect(sectionId, retryTick) {
         loading = true
         stations = runCatching { repository.getStations(sectionId) }.getOrDefault(emptyList())
-        moods = repository.getSectionTags(sectionId, "mood").take(24)
-        styles = repository.getSectionTags(sectionId, "style").take(24)
-        decades = repository.getSectionTags(sectionId, "decade").take(16)
+        moods = runCatching { repository.getSectionTags(sectionId, "mood").take(24) }.getOrDefault(emptyList())
+        styles = runCatching { repository.getSectionTags(sectionId, "style").take(24) }.getOrDefault(emptyList())
+        decades = runCatching { repository.getSectionTags(sectionId, "decade").take(16) }.getOrDefault(emptyList())
         loading = false
     }
 
@@ -65,12 +68,32 @@ fun RadioScreen(
         return
     }
 
+    if (!loading && stations.isEmpty() && moods.isEmpty() && styles.isEmpty() && decades.isEmpty()) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    text = "No radio stations or tags found",
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = AmpColors.TextPrimary,
+                )
+                Spacer(Modifier.height(14.dp))
+                AmpPillButton(
+                    label = "Retry",
+                    icon = Icons.Rounded.Refresh,
+                    selected = true,
+                    onClick = { retryTick++ },
+                )
+            }
+        }
+        return
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(top = 32.dp, bottom = 92.dp),
         verticalArrangement = Arrangement.spacedBy(28.dp),
     ) {
-        item {
+        item(key = "radio_header") {
             Column(Modifier.padding(horizontal = 36.dp)) {
                 Text(
                     text = "Stations & Sonic Discovery",
@@ -86,7 +109,7 @@ fun RadioScreen(
         }
 
         if (stations.isNotEmpty()) {
-            item {
+            item(key = "stations_row") {
                 Column {
                     Text(
                         text = "Plex Stations",
@@ -99,7 +122,10 @@ fun RadioScreen(
                         contentPadding = PaddingValues(horizontal = 36.dp),
                         horizontalArrangement = Arrangement.spacedBy(20.dp),
                     ) {
-                        items(stations, key = { it.key.ifBlank { it.title } }) { station ->
+                        itemsIndexed(
+                            items = stations,
+                            key = { idx, station -> "st_${idx}_${station.key}_${station.title}" },
+                        ) { _, station ->
                             AmpMediaCard(
                                 title = station.title,
                                 subtitle = station.summary ?: "Plex Radio",
@@ -114,7 +140,7 @@ fun RadioScreen(
         }
 
         if (moods.isNotEmpty()) {
-            item {
+            item(key = "moods_row") {
                 Column {
                     Text(
                         text = "Mood Radio",
@@ -127,7 +153,10 @@ fun RadioScreen(
                         contentPadding = PaddingValues(horizontal = 36.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        items(moods, key = { "mood_${it.key}" }) { mood ->
+                        itemsIndexed(
+                            items = moods,
+                            key = { idx, mood -> "mood_${idx}_${mood.key}" },
+                        ) { _, mood ->
                             AmpPillButton(
                                 label = mood.title,
                                 icon = Icons.Rounded.Mood,
@@ -140,7 +169,7 @@ fun RadioScreen(
         }
 
         if (styles.isNotEmpty()) {
-            item {
+            item(key = "styles_row") {
                 Column {
                     Text(
                         text = "Style Radio",
@@ -153,7 +182,10 @@ fun RadioScreen(
                         contentPadding = PaddingValues(horizontal = 36.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        items(styles, key = { "style_${it.key}" }) { style ->
+                        itemsIndexed(
+                            items = styles,
+                            key = { idx, style -> "style_${idx}_${style.key}" },
+                        ) { _, style ->
                             AmpPillButton(
                                 label = style.title,
                                 icon = Icons.Rounded.AutoAwesome,
@@ -166,7 +198,7 @@ fun RadioScreen(
         }
 
         if (decades.isNotEmpty()) {
-            item {
+            item(key = "decades_row") {
                 Column {
                     Text(
                         text = "Decades",
@@ -179,7 +211,10 @@ fun RadioScreen(
                         contentPadding = PaddingValues(horizontal = 36.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        items(decades, key = { "decade_${it.key}" }) { decade ->
+                        itemsIndexed(
+                            items = decades,
+                            key = { idx, decade -> "decade_${idx}_${decade.key}" },
+                        ) { _, decade ->
                             AmpPillButton(
                                 label = "${decade.title}s",
                                 icon = Icons.Rounded.History,

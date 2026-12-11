@@ -23,6 +23,28 @@ interface PlexServerApi {
         @Path("sectionId") sectionId: String,
     ): PlexResponseWrapper
 
+    @GET("library/sections/{sectionId}/folder")
+    suspend fun getFolders(
+        @Path("sectionId") sectionId: String,
+        @Query("parent") parent: String? = null,
+    ): PlexResponseWrapper
+
+    @GET("library/sections/{sectionId}/collections")
+    suspend fun getCollections(
+        @Path("sectionId") sectionId: String,
+    ): PlexResponseWrapper
+
+    @GET("library/collections/{ratingKey}/children")
+    suspend fun getCollectionItems(
+        @Path("ratingKey") ratingKey: String,
+    ): PlexResponseWrapper
+
+    @GET("library/sections/{sectionId}/firstCharacter")
+    suspend fun getFirstCharacters(
+        @Path("sectionId") sectionId: String,
+        @Query("type") type: Int,
+    ): PlexResponseWrapper
+
     @GET("playlists")
     suspend fun getPlaylists(
         @Query("playlistType") playlistType: String = "audio",

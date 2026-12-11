@@ -31,6 +31,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -50,6 +51,8 @@ import com.amptv.plex.ui.components.NavTab
 import com.amptv.plex.ui.screens.AlbumDetailScreen
 import com.amptv.plex.ui.screens.ArtistDetailScreen
 import com.amptv.plex.ui.screens.AuthScreen
+import com.amptv.plex.ui.screens.ContainerBrowseMode
+import com.amptv.plex.ui.screens.FolderDetailScreen
 import com.amptv.plex.ui.screens.HomeScreen
 import com.amptv.plex.ui.screens.LibraryScreen
 import com.amptv.plex.ui.screens.NowPlayingScreen
@@ -64,6 +67,13 @@ import kotlinx.coroutines.launch
 private sealed interface DetailRoute {
     data class Album(val ratingKey: String) : DetailRoute
     data class Artist(val ratingKey: String) : DetailRoute
+    data class Playlist(val ratingKey: String, val title: String, val thumb: String?) : DetailRoute
+    data class Collection(val ratingKey: String, val title: String, val thumb: String?) : DetailRoute
+    data class Folder(
+        val folderKey: String?,
+        val title: String,
+        val breadcrumbs: List<String>,
+    ) : DetailRoute
     data object ProfileSwitch : DetailRoute
 }
 
@@ -156,31 +166,55 @@ private fun AmpTvRoot(
     }
 
     var selectedTab by remember { mutableStateOf(NavTab.HOME) }
-    var detailRoute by remember { mutableStateOf<DetailRoute?>(null) }
+    val backStack = remember { mutableStateListOf<DetailRoute>() }
     var pendingTrackAction by remember { mutableStateOf<PlexMetadata?>(null) }
 
-    BackHandler(enabled = pendingTrackAction != null || detailRoute != null || selectedTab != NavTab.HOME) {
+    fun pushRoute(route: DetailRoute) {
+        backStack.add(route)
+    }
+
+    fun popRoute() {
+        if (backStack.isNotEmpty()) {
+            backStack.removeAt(backStack.lastIndex)
+        }
+    }
+
+    BackHandler(enabled = pendingTrackAction != null || backStack.isNotEmpty() || selectedTab != NavTab.HOME) {
         when {
             pendingTrackAction != null -> pendingTrackAction = null
-            detailRoute != null -> detailRoute = null
+            backStack.isNotEmpty() -> popRoute()
             else -> selectedTab = NavTab.HOME
         }
     }
 
     fun playTracksAndFocus(tracks: List<PlexMetadata>, startIndex: Int, shuffle: Boolean) {
-        if (tracks.isEmpty()) return
+        if (tracks.isEmpty()) {
+            playbackController.showToast("No playable tracks found")
+            return
+        }
         playbackController.playTracks(tracks, startIndex, shuffle)
-        detailRoute = null
         pendingTrackAction = null
         selectedTab = NavTab.NOW_PLAYING
+        backStack.clear()
     }
 
     fun handleTrackSelected(track: PlexMetadata) {
         if (playbackState.currentTrack != null) {
-            // Music is already playing: offer Play Now / Play Next / Add to Queue!
             pendingTrackAction = track
         } else {
             playTracksAndFocus(listOf(track), 0, false)
+        }
+    }
+
+    fun playAlbumDirectly(albumRatingKey: String) {
+        if (albumRatingKey.isBlank()) return
+        scope.launch {
+            val (_, tracks) = repository.getAlbumWithTracks(albumRatingKey)
+            if (tracks.isNotEmpty()) {
+                playTracksAndFocus(tracks, 0, false)
+            } else {
+                playbackController.showToast("No playable tracks in this album")
+            }
         }
     }
 
@@ -189,15 +223,8 @@ private fun AmpTvRoot(
             val tracks = repository.startStationOrRadio(station.key, activeSession.machineIdentifier)
             if (tracks.isNotEmpty()) {
                 playTracksAndFocus(tracks, 0, false)
-            }
-        }
-    }
-
-    fun playPlaylist(playlist: PlexMetadata) {
-        scope.launch {
-            val tracks = repository.getPlaylistTracks(playlist.ratingKey)
-            if (tracks.isNotEmpty()) {
-                playTracksAndFocus(tracks, 0, false)
+            } else {
+                playbackController.showToast("Couldn't start ${station.title}")
             }
         }
     }
@@ -208,7 +235,29 @@ private fun AmpTvRoot(
             val tracks = repository.getTracksForTag(sectionId, tagType, tagKey)
             if (tracks.isNotEmpty()) {
                 playTracksAndFocus(tracks, 0, true)
+            } else {
+                playbackController.showToast("No tracks matched this radio mix")
             }
+        }
+    }
+
+    fun openMediaItem(item: PlexMetadata) {
+        val id = item.resolvedRatingKey
+        when {
+            item.isPlayableTrack -> handleTrackSelected(item)
+            item.type == "album" && id.isNotBlank() -> pushRoute(DetailRoute.Album(id))
+            item.type == "artist" && id.isNotBlank() -> pushRoute(DetailRoute.Artist(id))
+            item.type == "playlist" && id.isNotBlank() -> pushRoute(DetailRoute.Playlist(id, item.title, item.bestThumb))
+            item.type == "collection" && id.isNotBlank() -> pushRoute(DetailRoute.Collection(id, item.title, item.bestThumb))
+            item.isFolderLike && item.key.isNotBlank() -> pushRoute(
+                DetailRoute.Folder(
+                    folderKey = item.key,
+                    title = item.title.ifBlank { "Folder" },
+                    breadcrumbs = listOf("Folders", item.title.ifBlank { "Folder" }),
+                )
+            )
+            item.key.isNotBlank() -> playStation(item)
+            else -> playbackController.showToast("Unable to open ${item.title}")
         }
     }
 
@@ -223,21 +272,21 @@ private fun AmpTvRoot(
                 hasActiveTrack = playbackState.currentTrack != null,
                 isPlaying = playbackState.isPlaying,
                 onSelectTab = { tab ->
-                    detailRoute = null
+                    backStack.clear()
                     pendingTrackAction = null
                     selectedTab = tab
                 },
             )
 
             Box(modifier = Modifier.weight(1f).fillMaxSize()) {
-                val route = detailRoute
+                val route = backStack.lastOrNull()
                 if (route != null) {
                     when (route) {
                         is DetailRoute.Album -> AlbumDetailScreen(
                             albumRatingKey = route.ratingKey,
                             repository = repository,
-                            onBack = { detailRoute = null },
-                            onOpenAlbum = { detailRoute = DetailRoute.Album(it) },
+                            onBack = ::popRoute,
+                            onOpenAlbum = { if (it.isNotBlank()) pushRoute(DetailRoute.Album(it)) },
                             onPlayTracks = ::playTracksAndFocus,
                             onPlayNext = { tracks, label -> playbackController.playNext(tracks, label) },
                             onAddToQueue = { tracks, label -> playbackController.appendToQueue(tracks, label) },
@@ -246,15 +295,75 @@ private fun AmpTvRoot(
                             session = activeSession,
                             artistRatingKey = route.ratingKey,
                             repository = repository,
-                            onBack = { detailRoute = null },
-                            onOpenAlbum = { detailRoute = DetailRoute.Album(it) },
+                            onBack = ::popRoute,
+                            onOpenAlbum = { if (it.isNotBlank()) pushRoute(DetailRoute.Album(it)) },
                             onPlayTracks = ::playTracksAndFocus,
+                        )
+                        is DetailRoute.Playlist -> FolderDetailScreen(
+                            mode = ContainerBrowseMode.PLAYLIST,
+                            session = activeSession,
+                            targetKey = route.ratingKey,
+                            title = route.title,
+                            breadcrumbs = listOf("Playlists", route.title),
+                            thumbPath = route.thumb,
+                            repository = repository,
+                            onBack = ::popRoute,
+                            onOpenSubfolder = { key, title ->
+                                pushRoute(DetailRoute.Folder(key, title, listOf(route.title, title)))
+                            },
+                            onOpenAlbum = { if (it.isNotBlank()) pushRoute(DetailRoute.Album(it)) },
+                            onOpenArtist = { if (it.isNotBlank()) pushRoute(DetailRoute.Artist(it)) },
+                            onPlayTracks = ::playTracksAndFocus,
+                            onPlayNext = { tracks, label -> playbackController.playNext(tracks, label) },
+                            onAddToQueue = { tracks, label -> playbackController.appendToQueue(tracks, label) },
+                        )
+                        is DetailRoute.Collection -> FolderDetailScreen(
+                            mode = ContainerBrowseMode.COLLECTION,
+                            session = activeSession,
+                            targetKey = route.ratingKey,
+                            title = route.title,
+                            breadcrumbs = listOf("Collections", route.title),
+                            thumbPath = route.thumb,
+                            repository = repository,
+                            onBack = ::popRoute,
+                            onOpenSubfolder = { key, title ->
+                                pushRoute(DetailRoute.Folder(key, title, listOf(route.title, title)))
+                            },
+                            onOpenAlbum = { if (it.isNotBlank()) pushRoute(DetailRoute.Album(it)) },
+                            onOpenArtist = { if (it.isNotBlank()) pushRoute(DetailRoute.Artist(it)) },
+                            onPlayTracks = ::playTracksAndFocus,
+                            onPlayNext = { tracks, label -> playbackController.playNext(tracks, label) },
+                            onAddToQueue = { tracks, label -> playbackController.appendToQueue(tracks, label) },
+                        )
+                        is DetailRoute.Folder -> FolderDetailScreen(
+                            mode = ContainerBrowseMode.FOLDER,
+                            session = activeSession,
+                            targetKey = route.folderKey,
+                            title = route.title,
+                            breadcrumbs = route.breadcrumbs,
+                            thumbPath = null,
+                            repository = repository,
+                            onBack = ::popRoute,
+                            onOpenSubfolder = { key, subTitle ->
+                                pushRoute(
+                                    DetailRoute.Folder(
+                                        folderKey = key,
+                                        title = subTitle,
+                                        breadcrumbs = route.breadcrumbs + subTitle,
+                                    )
+                                )
+                            },
+                            onOpenAlbum = { if (it.isNotBlank()) pushRoute(DetailRoute.Album(it)) },
+                            onOpenArtist = { if (it.isNotBlank()) pushRoute(DetailRoute.Artist(it)) },
+                            onPlayTracks = ::playTracksAndFocus,
+                            onPlayNext = { tracks, label -> playbackController.playNext(tracks, label) },
+                            onAddToQueue = { tracks, label -> playbackController.appendToQueue(tracks, label) },
                         )
                         DetailRoute.ProfileSwitch -> ProfileSwitchScreen(
                             repository = repository,
-                            onBack = { detailRoute = null },
+                            onBack = ::popRoute,
                             onUserSwitched = {
-                                detailRoute = null
+                                backStack.clear()
                                 selectedTab = NavTab.HOME
                             },
                         )
@@ -264,17 +373,13 @@ private fun AmpTvRoot(
                         NavTab.HOME -> HomeScreen(
                             session = activeSession,
                             repository = repository,
-                            onOpenAlbum = { detailRoute = DetailRoute.Album(it) },
-                            onOpenArtist = { detailRoute = DetailRoute.Artist(it) },
-                            onPlayTrack = ::handleTrackSelected,
-                            onPlayStation = ::playStation,
+                            onOpenItem = ::openMediaItem,
+                            onPlayAlbum = ::playAlbumDirectly,
                         )
                         NavTab.LIBRARY -> LibraryScreen(
                             session = activeSession,
                             repository = repository,
-                            onOpenAlbum = { detailRoute = DetailRoute.Album(it) },
-                            onOpenArtist = { detailRoute = DetailRoute.Artist(it) },
-                            onPlayPlaylist = ::playPlaylist,
+                            onOpenItem = ::openMediaItem,
                         )
                         NavTab.RADIO -> RadioScreen(
                             session = activeSession,
@@ -285,9 +390,7 @@ private fun AmpTvRoot(
                         NavTab.SEARCH -> SearchScreen(
                             session = activeSession,
                             repository = repository,
-                            onOpenAlbum = { detailRoute = DetailRoute.Album(it) },
-                            onOpenArtist = { detailRoute = DetailRoute.Artist(it) },
-                            onPlayTrack = ::handleTrackSelected,
+                            onOpenItem = ::openMediaItem,
                         )
                         NavTab.NOW_PLAYING -> NowPlayingScreen(
                             playbackState = playbackState,
@@ -303,20 +406,20 @@ private fun AmpTvRoot(
                         NavTab.SETTINGS -> SettingsScreen(
                             session = activeSession,
                             repository = repository,
-                            onOpenProfileSwitch = { detailRoute = DetailRoute.ProfileSwitch },
+                            onOpenProfileSwitch = { pushRoute(DetailRoute.ProfileSwitch) },
                             onSignedOut = {
-                                detailRoute = null
+                                backStack.clear()
                                 selectedTab = NavTab.HOME
                             },
                         )
                     }
                 }
 
-                if (playbackState.currentTrack != null && selectedTab != NavTab.NOW_PLAYING && detailRoute != DetailRoute.ProfileSwitch) {
+                if (playbackState.currentTrack != null && selectedTab != NavTab.NOW_PLAYING && route != DetailRoute.ProfileSwitch) {
                     MiniPlayerBar(
                         playbackState = playbackState,
                         onOpenNowPlaying = {
-                            detailRoute = null
+                            backStack.clear()
                             selectedTab = NavTab.NOW_PLAYING
                         },
                         onTogglePlayPause = { playbackController.togglePlayPause() },
@@ -399,7 +502,7 @@ private fun AmpTvRoot(
                                     icon = Icons.Rounded.Album,
                                     onClick = {
                                         pendingTrackAction = null
-                                        detailRoute = DetailRoute.Album(chosenTrack.parentRatingKey)
+                                        pushRoute(DetailRoute.Album(chosenTrack.parentRatingKey))
                                     },
                                 )
                             }
@@ -414,7 +517,7 @@ private fun AmpTvRoot(
             }
         }
 
-        // Floating queue toast confirmation
+        // Floating toast confirmation
         val toast = playbackState.toastMessage
         if (!toast.isNullOrBlank()) {
             Surface(

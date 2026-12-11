@@ -11,23 +11,26 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Radio
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.amptv.plex.data.local.AmpSession
 import com.amptv.plex.data.plex.PlexMetadata
@@ -51,13 +54,21 @@ fun ArtistDetailScreen(
     var artist by remember { mutableStateOf<PlexMetadata?>(null) }
     var albums by remember { mutableStateOf<List<PlexMetadata>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+    var retryTick by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(artistRatingKey) {
+    LaunchedEffect(artistRatingKey, retryTick) {
         loading = true
-        val pair = runCatching { repository.getArtistAlbums(artistRatingKey) }.getOrNull()
-        if (pair != null) {
+        errorMessage = null
+        val result = runCatching { repository.getArtistAlbums(artistRatingKey) }
+        result.onSuccess { pair ->
             artist = pair.first
             albums = pair.second
+            if (pair.first == null && pair.second.isEmpty()) {
+                errorMessage = "No albums found for this artist"
+            }
+        }.onFailure { err ->
+            errorMessage = err.message ?: "Unable to load artist"
         }
         loading = false
     }
@@ -65,6 +76,39 @@ fun ArtistDetailScreen(
     if (loading) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             CircularProgressIndicator(color = AmpColors.Amber)
+        }
+        return
+    }
+
+    if (errorMessage != null && albums.isEmpty()) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    text = artist?.title ?: "Couldn't load artist",
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = AmpColors.TextPrimary,
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = errorMessage ?: "",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = AmpColors.TextSecondary,
+                )
+                Spacer(Modifier.height(18.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    AmpPillButton(
+                        label = "Retry",
+                        icon = Icons.Rounded.Refresh,
+                        selected = true,
+                        onClick = { retryTick++ },
+                    )
+                    AmpPillButton(
+                        label = "Go Back",
+                        icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                        onClick = onBack,
+                    )
+                }
+            }
         }
         return
     }
@@ -87,6 +131,9 @@ fun ArtistDetailScreen(
                 text = artist?.title ?: "Artist",
                 style = MaterialTheme.typography.displaySmall,
                 color = AmpColors.TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
             )
             AmpPillButton(
                 label = "Top Tracks",
@@ -108,7 +155,7 @@ fun ArtistDetailScreen(
                         val seed = top.firstOrNull()
                         if (seed != null) {
                             val similar = repository.getSonicallySimilarTracks(seed.ratingKey)
-                            onPlayTracks((top.take(5) + similar).distinctBy { it.ratingKey }, 0, true)
+                            onPlayTracks((top.take(5) + similar).distinctBy { it.resolvedRatingKey }, 0, true)
                         }
                     }
                 },
@@ -118,16 +165,19 @@ fun ArtistDetailScreen(
 
         LazyVerticalGrid(
             columns = GridCells.Adaptive(minSize = 172.dp),
-            contentPadding = PaddingValues(bottom = 84.dp, top = 8.dp),
+            contentPadding = PaddingValues(bottom = 92.dp, top = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(20.dp),
             verticalArrangement = Arrangement.spacedBy(24.dp),
         ) {
-            items(albums, key = { it.ratingKey }) { album ->
+            itemsIndexed(
+                items = albums,
+                key = { idx, album -> "art_alb_${idx}_${album.resolvedRatingKey}_${album.title}" },
+            ) { _, album ->
                 AmpMediaCard(
                     title = album.title,
                     subtitle = album.year?.toString().orEmpty(),
                     imageUrl = repository.buildThumbUrl(album.bestThumb, 380),
-                    onClick = { onOpenAlbum(album.ratingKey) },
+                    onClick = { onOpenAlbum(album.resolvedRatingKey) },
                 )
             }
         }

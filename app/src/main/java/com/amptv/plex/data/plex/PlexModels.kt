@@ -79,10 +79,32 @@ data class PlexMediaContainer(
     val hubs: List<PlexHub> = emptyList(),
     @SerialName("Metadata")
     val metadata: List<PlexMetadata> = emptyList(),
-)
+) {
+    /**
+     * Merges both Metadata and Directory elements so Plex folder views,
+     * collections, hubs, and legacy server responses never drop entries.
+     */
+    val allItems: List<PlexMetadata>
+        get() {
+            if (directories.isEmpty()) return metadata
+            val fromDirs = directories.map { dir ->
+                PlexMetadata(
+                    ratingKey = dir.ratingKey.ifBlank { dir.extractRatingKeyFromKey() },
+                    key = dir.key,
+                    type = dir.type.ifBlank { if (dir.key.contains("/folder")) "folder" else "" },
+                    title = dir.title,
+                    thumb = dir.thumb,
+                    art = dir.art,
+                    leafCount = dir.leafCount ?: dir.size,
+                )
+            }
+            return if (metadata.isEmpty()) fromDirs else (fromDirs + metadata)
+        }
+}
 
 @Serializable
 data class PlexSection(
+    val ratingKey: String = "",
     val key: String = "",
     val title: String = "",
     val type: String = "",
@@ -90,7 +112,14 @@ data class PlexSection(
     val thumb: String? = null,
     val art: String? = null,
     val fastKey: String? = null,
-)
+    val size: Int? = null,
+    val leafCount: Int? = null,
+) {
+    fun extractRatingKeyFromKey(): String {
+        val match = Regex("""/library/metadata/(\d+)""").find(key)
+        return match?.groupValues?.getOrNull(1).orEmpty()
+    }
+}
 
 @Serializable
 data class PlexHub(
@@ -112,6 +141,7 @@ data class PlexMetadata(
     val ratingKey: String = "",
     val key: String = "",
     val type: String = "",
+    val subtype: String? = null,
     val title: String = "",
     val parentTitle: String? = null,
     val grandparentTitle: String? = null,
@@ -123,6 +153,7 @@ data class PlexMetadata(
     val year: Int? = null,
     val duration: Long? = null,
     val leafCount: Int? = null,
+    val childCount: Int? = null,
     val thumb: String? = null,
     val composite: String? = null,
     val parentThumb: String? = null,
@@ -148,6 +179,24 @@ data class PlexMetadata(
 
     val starRating: Int
         get() = ((userRating ?: 0f) / 2f).toInt().coerceIn(0, 5)
+
+    val isPlayableTrack: Boolean
+        get() = type == "track" || primaryPart != null
+
+    val isFolderLike: Boolean
+        get() = !isPlayableTrack && (
+            type.isBlank() ||
+                type == "folder" ||
+                type == "directory" ||
+                key.contains("/folder")
+            )
+
+    val resolvedRatingKey: String
+        get() {
+            if (ratingKey.isNotBlank()) return ratingKey
+            val match = Regex("""/library/(?:metadata|collections)/(\d+)""").find(key)
+            return match?.groupValues?.getOrNull(1).orEmpty()
+        }
 
     val audioQualityLabel: String
         get() {

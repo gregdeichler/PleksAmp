@@ -13,14 +13,32 @@ import java.util.UUID
 private val Context.ampDataStore by preferencesDataStore(name = "amptv_prefs")
 
 enum class VisualizerMode(val label: String) {
-    SPECTRUM("Spectrum Bars"),
-    PULSE("Ambient Pulse"),
-    OFF("Off");
+    VINYL("Vinyl Stage"),
+    VU_METERS("VU Meters"),
+    SPECTRUM("Spectrum"),
+    WAVEFORM("Soundwave"),
+    OFF("Gallery");
 
     fun next(): VisualizerMode = when (this) {
-        SPECTRUM -> PULSE
-        PULSE -> OFF
-        OFF -> SPECTRUM
+        VINYL -> VU_METERS
+        VU_METERS -> SPECTRUM
+        SPECTRUM -> WAVEFORM
+        WAVEFORM -> OFF
+        OFF -> VINYL
+    }
+}
+
+enum class DjMode(val label: String, val subtitle: String) {
+    OFF("DJ Off", "Play queue as ordered"),
+    STRETCH("DJ Stretch", "Weaves sonic bridges between tracks"),
+    FREEZE("DJ Freeze", "Endlessly extends this track's sonic vibe"),
+    TWOFER("DJ Twofer", "Plays a second gem by each artist");
+
+    fun next(): DjMode = when (this) {
+        OFF -> STRETCH
+        STRETCH -> FREEZE
+        FREEZE -> TWOFER
+        TWOFER -> OFF
     }
 }
 
@@ -66,7 +84,7 @@ class AuthStore(private val context: Context) {
 
     val sessionFlow: Flow<AmpSession> = context.ampDataStore.data.map { prefs ->
         val viz = prefs[Keys.VISUALIZER_MODE]?.let { runCatching { VisualizerMode.valueOf(it) }.getOrNull() }
-            ?: VisualizerMode.SPECTRUM
+            ?: VisualizerMode.VINYL
         AmpSession(
             clientId = prefs[Keys.CLIENT_ID] ?: "",
             authToken = prefs[Keys.AUTH_TOKEN],

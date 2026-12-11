@@ -2,21 +2,29 @@ package com.amptv.plex.audio
 
 import java.util.concurrent.atomic.AtomicReference
 
+data class AudioVisualFrame(
+    val bands: FloatArray = FloatArray(AudioSpectrumBus.BAND_COUNT),
+    val peaks: FloatArray = FloatArray(AudioSpectrumBus.BAND_COUNT),
+    val leftVu: Float = 0f,
+    val rightVu: Float = 0f,
+    val energy: Float = 0f,
+)
+
 /**
- * Lock-free bridge carrying 24 real-time normalized audio visualizer bands (0f..1f)
- * from Media3's audio thread to Compose's UI thread with zero GC pressure.
+ * Lock-free bridge carrying 32 real-time frequency bands, falling peak-hold caps,
+ * and true stereo Left/Right VU RMS levels from Media3's audio thread to Compose.
  */
 object AudioSpectrumBus {
-    const val BAND_COUNT = 24
-    private val latest = AtomicReference(FloatArray(BAND_COUNT))
+    const val BAND_COUNT = 32
+    private val latest = AtomicReference(AudioVisualFrame())
 
-    fun publish(bands: FloatArray) {
-        latest.set(bands.copyOf())
+    fun publish(frame: AudioVisualFrame) {
+        latest.set(frame)
     }
 
-    fun read(): FloatArray = latest.get()
+    fun read(): AudioVisualFrame = latest.get()
 
     fun reset() {
-        latest.set(FloatArray(BAND_COUNT))
+        latest.set(AudioVisualFrame())
     }
 }

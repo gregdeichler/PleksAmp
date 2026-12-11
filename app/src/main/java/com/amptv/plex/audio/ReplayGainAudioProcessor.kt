@@ -2,7 +2,6 @@ package com.amptv.plex.audio
 
 import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor.AudioFormat
-import androidx.media3.common.audio.AudioProcessor.UnhandledAudioFormatException
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import java.nio.ByteBuffer
@@ -13,9 +12,10 @@ import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 /**
- * Single-pass Media3 PCM processor that:
- * 1. Applies Plex ReplayGain loudness leveling (gain in dB with peak protection).
- * 2. Computes 24 smooth real-time visualizer bands for the TV Now Playing display.
+ * Single-pass Media3 PCM DSP processor:
+ * 1. Applies Plex ReplayGain loudness leveling (dB gain + peak limiter).
+ * 2. Computes 32 smooth spectrum bands with falling peak-hold caps.
+ * 3. Computes true stereo Left / Right RMS levels for analog VU meters.
  */
 @UnstableApi
 class ReplayGainAudioProcessor : BaseAudioProcessor() {
@@ -26,8 +26,12 @@ class ReplayGainAudioProcessor : BaseAudioProcessor() {
     @Volatile
     private var linearScale: Float = 1.0f
 
+    private var channelCount: Int = 2
     private val smoothedBands = FloatArray(AudioSpectrumBus.BAND_COUNT)
+    private val peakHoldBands = FloatArray(AudioSpectrumBus.BAND_COUNT)
     private val scratchBands = FloatArray(AudioSpectrumBus.BAND_COUNT)
+    private var smoothedLeftVu: Float = 0f
+    private var smoothedRightVu: Float = 0f
 
     fun setTrackLoudness(gainDb: Float?, peak: Float?) {
         if (gainDb == null || !enabled) {
@@ -43,6 +47,7 @@ class ReplayGainAudioProcessor : BaseAudioProcessor() {
         if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT) {
             return AudioFormat.NOT_SET
         }
+        channelCount = inputAudioFormat.channelCount.coerceAtLeast(1)
         return inputAudioFormat
     }
 
@@ -58,6 +63,11 @@ class ReplayGainAudioProcessor : BaseAudioProcessor() {
         val bandSize = (sampleCount / AudioSpectrumBus.BAND_COUNT).coerceAtLeast(1)
 
         var idx = 0
+        var leftSumSq = 0.0
+        var rightSumSq = 0.0
+        var leftCount = 0
+        var rightCount = 0
+
         while (inputBuffer.remaining() >= 2) {
             val rawSample = inputBuffer.short.toInt()
             val scaled = if (scale == 1.0f) {
@@ -68,29 +78,77 @@ class ReplayGainAudioProcessor : BaseAudioProcessor() {
             }
             outputBuffer.putShort(scaled.toShort())
 
+            val norm = scaled / 32768.0
+            val absNorm = abs(norm).toFloat()
+
+            if (channelCount >= 2) {
+                if (idx % channelCount == 0) {
+                    leftSumSq += norm * norm
+                    leftCount++
+                } else if (idx % channelCount == 1) {
+                    rightSumSq += norm * norm
+                    rightCount++
+                }
+            } else {
+                leftSumSq += norm * norm
+                leftCount++
+            }
+
             val band = (idx / bandSize).coerceIn(0, AudioSpectrumBus.BAND_COUNT - 1)
-            val norm = abs(scaled) / 32768f
-            if (norm > scratchBands[band]) {
-                scratchBands[band] = norm
+            if (absNorm > scratchBands[band]) {
+                scratchBands[band] = absNorm
             }
             idx++
         }
         outputBuffer.flip()
 
+        var energyAccum = 0f
         for (b in 0 until AudioSpectrumBus.BAND_COUNT) {
             val shaped = sqrt(scratchBands[b].coerceIn(0f, 1f))
-            // Fast attack, smooth living-room decay
-            smoothedBands[b] = if (shaped > smoothedBands[b]) {
-                smoothedBands[b] * 0.35f + shaped * 0.65f
+            val prev = smoothedBands[b]
+            val next = if (shaped > prev) prev * 0.30f + shaped * 0.70f else prev * 0.78f + shaped * 0.22f
+            smoothedBands[b] = next
+            energyAccum += next
+
+            peakHoldBands[b] = if (next >= peakHoldBands[b]) {
+                next
             } else {
-                smoothedBands[b] * 0.78f + shaped * 0.22f
+                (peakHoldBands[b] - 0.016f).coerceAtLeast(next)
             }
         }
-        AudioSpectrumBus.publish(smoothedBands)
+
+        val rawLeft = if (leftCount > 0) sqrt(leftSumSq / leftCount).toFloat() else 0f
+        val rawRight = if (rightCount > 0) sqrt(rightSumSq / rightCount).toFloat() else rawLeft
+        val vuLeftTarget = (sqrt(rawLeft) * 1.25f).coerceIn(0f, 1f)
+        val vuRightTarget = (sqrt(rawRight) * 1.25f).coerceIn(0f, 1f)
+
+        smoothedLeftVu = if (vuLeftTarget > smoothedLeftVu) {
+            smoothedLeftVu * 0.35f + vuLeftTarget * 0.65f
+        } else {
+            smoothedLeftVu * 0.82f + vuLeftTarget * 0.18f
+        }
+        smoothedRightVu = if (vuRightTarget > smoothedRightVu) {
+            smoothedRightVu * 0.35f + vuRightTarget * 0.65f
+        } else {
+            smoothedRightVu * 0.82f + vuRightTarget * 0.18f
+        }
+
+        AudioSpectrumBus.publish(
+            AudioVisualFrame(
+                bands = smoothedBands.copyOf(),
+                peaks = peakHoldBands.copyOf(),
+                leftVu = smoothedLeftVu,
+                rightVu = smoothedRightVu,
+                energy = (energyAccum / AudioSpectrumBus.BAND_COUNT).coerceIn(0f, 1f),
+            )
+        )
     }
 
     override fun onFlush() {
         smoothedBands.fill(0f)
+        peakHoldBands.fill(0f)
+        smoothedLeftVu = 0f
+        smoothedRightVu = 0f
         AudioSpectrumBus.reset()
     }
 }
