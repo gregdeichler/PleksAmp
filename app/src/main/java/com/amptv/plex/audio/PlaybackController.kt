@@ -315,13 +315,15 @@ class PlaybackController(
     private fun reportTimelineNow(stateStr: String) {
         val ctrl = controller ?: return
         val track = _state.value.currentTrack ?: return
+        val positionMs = ctrl.currentPosition.coerceAtLeast(0L)
+        val durationMs = ctrl.duration.coerceAtLeast(track.duration ?: 0L)
         scope.launch(Dispatchers.IO) {
             repository.reportTimeline(
                 ratingKey = track.ratingKey,
                 key = track.key,
                 state = stateStr,
-                timeMs = ctrl.currentPosition.coerceAtLeast(0L),
-                durationMs = ctrl.duration.coerceAtLeast(track.duration ?: 0L),
+                timeMs = positionMs,
+                durationMs = durationMs,
             )
         }
     }

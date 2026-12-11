@@ -41,7 +41,7 @@ class ReplayGainAudioProcessor : BaseAudioProcessor() {
 
     override fun onConfigure(inputAudioFormat: AudioFormat): AudioFormat {
         if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT) {
-            throw UnhandledAudioFormatException(inputAudioFormat)
+            return AudioFormat.NOT_SET
         }
         return inputAudioFormat
     }
