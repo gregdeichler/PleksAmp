@@ -3,7 +3,6 @@ package com.amptv.plex.ui.components
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -84,7 +83,6 @@ fun MiniPlayerBar(
                         .background(if (cardFocused) accent.copy(alpha = 0.14f) else Color.Transparent)
                         .onFocusChanged { cardFocused = it.isFocused }
                         .clickable(onClick = onOpenNowPlaying)
-                        .focusable()
                         .padding(horizontal = 6.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {

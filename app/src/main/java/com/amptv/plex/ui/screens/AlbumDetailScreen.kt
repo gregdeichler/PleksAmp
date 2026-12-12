@@ -2,7 +2,6 @@ package com.amptv.plex.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -290,8 +289,7 @@ private fun TrackRow(
             modifier = Modifier
                 .weight(1f)
                 .onFocusChanged { rowFocused = it.isFocused }
-                .clickable(onClick = onPlay)
-                .focusable(),
+                .clickable(onClick = onPlay),
             shape = RoundedCornerShape(12.dp),
             color = if (rowFocused) AmpColors.SurfaceElevated else Color.Transparent,
             border = if (rowFocused) BorderStroke(1.5.dp, AmpColors.Amber) else null,
@@ -355,8 +353,7 @@ private fun CompactQueueChip(
     Surface(
         modifier = Modifier
             .onFocusChanged { focused = it.isFocused }
-            .clickable(onClick = onClick)
-            .focusable(),
+            .clickable(onClick = onClick),
         shape = RoundedCornerShape(10.dp),
         color = if (focused) AmpColors.Amber else AmpColors.Surface,
         border = BorderStroke(1.dp, if (focused) AmpColors.FocusBorder else AmpColors.Divider),

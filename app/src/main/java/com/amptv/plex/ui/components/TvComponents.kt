@@ -5,7 +5,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -115,8 +114,7 @@ fun AmpNavRail(
                     .size(56.dp)
                     .scale(scale)
                     .onFocusChanged { isFocused = it.isFocused }
-                    .clickable { onSelectTab(tab) }
-                    .focusable(),
+                    .clickable { onSelectTab(tab) },
                 shape = RoundedCornerShape(16.dp),
                 color = bgColor,
                 border = if (isFocused) BorderStroke(2.dp, AmpColors.FocusBorder) else null,
@@ -167,8 +165,7 @@ fun AmpMediaCard(
             .width(cardWidth)
             .scale(scale)
             .onFocusChanged { isFocused = it.isFocused }
-            .clickable(onClick = onClick)
-            .focusable(),
+            .clickable(onClick = onClick),
     ) {
         Surface(
             modifier = Modifier
@@ -177,7 +174,7 @@ fun AmpMediaCard(
             shape = if (circularImage) CircleShape else RoundedCornerShape(14.dp),
             color = AmpColors.SurfaceElevated,
             border = if (isFocused) BorderStroke(2.5.dp, AmpColors.FocusBorder) else BorderStroke(1.dp, AmpColors.Divider),
-            shadowElevation = if (isFocused) 16.dp else 4.dp,
+            shadowElevation = if (isFocused) 12.dp else 0.dp,
         ) {
             if (!imageUrl.isNullOrBlank()) {
                 AsyncImage(
@@ -250,8 +247,7 @@ fun AmpPillButton(
         modifier = modifier
             .scale(scale)
             .onFocusChanged { isFocused = it.isFocused }
-            .clickable(onClick = onClick)
-            .focusable(),
+            .clickable(onClick = onClick),
         shape = RoundedCornerShape(999.dp),
         color = bgColor,
         border = if (isFocused) BorderStroke(2.dp, AmpColors.FocusBorder) else BorderStroke(1.dp, AmpColors.Divider),

@@ -10,7 +10,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -298,8 +297,7 @@ fun NowPlayingScreen(
                                         .clickable {
                                             lastInteractionTick++
                                             showSignalPath = true
-                                        }
-                                        .focusable(),
+                                        },
                                     shape = RoundedCornerShape(999.dp),
                                     color = if (badgeFocused) accent else accent.copy(alpha = 0.22f),
                                     border = BorderStroke(1.dp, if (badgeFocused) Color.White else accent.copy(alpha = 0.65f)),
@@ -395,8 +393,7 @@ fun NowPlayingScreen(
                                     }
                                 } else false
                             }
-                            .clickable { lastInteractionTick++; controller.togglePlayPause() }
-                            .focusable(),
+                            .clickable { lastInteractionTick++; controller.togglePlayPause() },
                         shape = RoundedCornerShape(10.dp),
                         color = if (seekFocused) Color(0x28FFFFFF) else Color.Transparent,
                         border = if (seekFocused) BorderStroke(1.dp, accent) else null,
@@ -662,8 +659,7 @@ private fun StarRatingBar(
                 modifier = Modifier
                     .size(34.dp)
                     .onFocusChanged { focused = it.isFocused }
-                    .clickable { onRate(star) }
-                    .focusable(),
+                    .clickable { onRate(star) },
                 shape = CircleShape,
                 color = if (focused) Color(0x44FFFFFF) else Color.Transparent,
                 border = if (focused) BorderStroke(1.5.dp, accent) else null,
@@ -708,8 +704,7 @@ private fun TransportCircleButton(
         modifier = Modifier
             .size(size)
             .onFocusChanged { focused = it.isFocused }
-            .clickable(onClick = onClick)
-            .focusable(),
+            .clickable(onClick = onClick),
         shape = CircleShape,
         color = bg,
         border = if (focused) BorderStroke(2.5.dp, accent) else null,
@@ -763,8 +758,7 @@ private fun QueuePanel(
                     modifier = Modifier
                         .fillMaxWidth()
                         .onFocusChanged { focused = it.isFocused }
-                        .clickable { onJump(idx) }
-                        .focusable(),
+                        .clickable { onJump(idx) },
                     shape = RoundedCornerShape(10.dp),
                     color = when {
                         focused -> Color(0x44FFFFFF)
@@ -837,8 +831,7 @@ private fun LyricsPanel(
                         modifier = Modifier
                             .fillMaxWidth()
                             .onFocusChanged { focused = it.isFocused }
-                            .clickable { onSeekTo(line.timeMs) }
-                            .focusable(),
+                            .clickable { onSeekTo(line.timeMs) },
                         shape = RoundedCornerShape(10.dp),
                         color = if (focused) Color(0x33FFFFFF) else Color.Transparent,
                     ) {
