@@ -40,7 +40,7 @@ jobs:
       - name: Upload sideloadable APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: AmpTV-google-tv-apk
+          name: PleksAmp-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           retention-days: 30
 
