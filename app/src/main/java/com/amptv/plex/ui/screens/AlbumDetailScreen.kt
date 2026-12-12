@@ -41,6 +41,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -140,6 +142,12 @@ fun AlbumDetailScreen(
     val hasMultipleDiscs = remember(tracks) {
         tracks.mapNotNull { it.parentIndex }.distinct().size > 1
     }
+    val playButtonFocus = remember { FocusRequester() }
+    LaunchedEffect(albumRatingKey, tracks.isNotEmpty()) {
+        if (tracks.isNotEmpty()) {
+            runCatching { playButtonFocus.requestFocus() }
+        }
+    }
 
     Row(
         modifier = Modifier
@@ -155,7 +163,7 @@ fun AlbumDetailScreen(
             )
             Spacer(Modifier.height(16.dp))
             AsyncImage(
-                model = repository.buildThumbUrl(album?.bestThumb ?: tracks.firstOrNull()?.bestThumb, 640),
+                model = repository.buildThumbUrl(album?.bestThumb ?: tracks.firstOrNull()?.bestThumb, 480),
                 contentDescription = album?.title,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
@@ -182,6 +190,7 @@ fun AlbumDetailScreen(
                     label = "Play",
                     icon = Icons.Rounded.PlayArrow,
                     selected = true,
+                    modifier = Modifier.focusRequester(playButtonFocus),
                     onClick = { onPlayTracks(tracks, 0, false) },
                 )
                 AmpPillButton(

@@ -20,10 +20,14 @@ import com.amptv.plex.data.local.DjMode
 import com.amptv.plex.data.plex.LyricLine
 import com.amptv.plex.data.plex.PlexMetadata
 import com.amptv.plex.data.repository.PlexRepository
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -34,6 +38,7 @@ import kotlinx.coroutines.guava.await
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 data class DynamicPalette(
     val primary: Color = Color(0xFF1F2638),
@@ -77,38 +82,55 @@ class PlaybackController(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var controller: MediaController? = null
+    private var controllerDeferred = CompletableDeferred<MediaController>()
+    private var connecting = false
     private var tickerJob: Job? = null
+    private var backgroundQueueJob: Job? = null
     private var toastJob: Job? = null
     private var sleepJob: Job? = null
     private var currentTrackList: MutableList<PlexMetadata> = mutableListOf()
     private var lastTimelineReportMs: Long = 0L
     private var lastDjHandledTrackKey: String? = null
+    private var consecutiveErrors: Int = 0
 
     private val _state = MutableStateFlow(PlaybackUiState())
     val state: StateFlow<PlaybackUiState> = _state.asStateFlow()
 
     fun connect() {
-        if (controller != null) return
+        if (controller != null || connecting) return
+        connecting = true
         scope.launch {
             runCatching {
                 val token = SessionToken(context, ComponentName(context, AmpPlaybackService::class.java))
                 val mediaController = MediaController.Builder(context, token).buildAsync().await()
                 controller = mediaController
                 mediaController.addListener(playerListener)
+                if (!controllerDeferred.isCompleted) {
+                    controllerDeferred.complete(mediaController)
+                }
                 syncFromPlayer()
                 startTicker()
+            }.onFailure {
+                connecting = false
             }
         }
     }
 
+    private suspend fun awaitController(): MediaController? {
+        controller?.let { return it }
+        connect()
+        return withTimeoutOrNull(4_000L) { controllerDeferred.await() }
+    }
+
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
-            if (!isPlaying) AudioSpectrumBus.reset()
+            if (isPlaying) consecutiveErrors = 0 else AudioSpectrumBus.reset()
             syncFromPlayer()
             reportTimelineNow(if (isPlaying) "playing" else "paused")
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
+            if (playbackState == Player.STATE_READY) consecutiveErrors = 0
             syncFromPlayer()
             if (playbackState == Player.STATE_ENDED) {
                 AudioSpectrumBus.reset()
@@ -118,9 +140,15 @@ class PlaybackController(
 
         override fun onPlayerError(error: PlaybackException) {
             AudioSpectrumBus.reset()
+            consecutiveErrors++
+            val ctrl = controller ?: return
+            if (consecutiveErrors >= 3) {
+                ctrl.pause()
+                showToast("Plex server unreachable — playback paused")
+                return
+            }
             showToast("Skipped unplayable track (${error.errorCodeName})")
-            val ctrl = controller
-            if (ctrl != null && ctrl.hasNextMediaItem()) {
+            if (ctrl.hasNextMediaItem()) {
                 ctrl.seekToNextMediaItem()
                 ctrl.prepare()
                 ctrl.play()
@@ -173,13 +201,22 @@ class PlaybackController(
             .build()
     }
 
-    private suspend fun hydrateAndBuildPairs(
+    private suspend fun hydrateTracksInParallel(
         tracks: List<PlexMetadata>,
         loudnessEnabled: Boolean,
     ): List<Pair<PlexMetadata, MediaItem>> {
-        val hydrated = withContext(Dispatchers.IO) {
-            tracks.map { t ->
-                if (t.primaryPart == null) repository.hydrateTrackIfNeeded(t) else t
+        val needsHydration = tracks.any { it.primaryPart == null }
+        val hydrated = if (!needsHydration) {
+            tracks
+        } else {
+            withContext(Dispatchers.IO) {
+                tracks.chunked(6).flatMap { chunk ->
+                    coroutineScope {
+                        chunk.map { t ->
+                            async { if (t.primaryPart == null) repository.hydrateTrackIfNeeded(t) else t }
+                        }.awaitAll()
+                    }
+                }
             }
         }
         return hydrated.mapNotNull { t ->
@@ -198,55 +235,97 @@ class PlaybackController(
 
     fun playTracks(tracks: List<PlexMetadata>, startIndex: Int = 0, shuffle: Boolean = false) {
         if (tracks.isEmpty()) return
+        backgroundQueueJob?.cancel()
         scope.launch {
-            val ctrl = controller ?: run {
-                connect()
-                delay(300)
-                controller ?: return@launch
+            val ctrl = awaitController() ?: run {
+                showToast("Audio service starting — try again")
+                return@launch
             }
             val session = repository.sessionFlow.first()
-            val targetKey = tracks.getOrNull(startIndex)?.resolvedRatingKey
-            val pairs = hydrateAndBuildPairs(tracks, session.loudnessLevelingEnabled)
-            if (pairs.isEmpty()) {
-                showToast("No playable audio streams found")
+            consecutiveErrors = 0
+
+            val orderedTracks = if (shuffle) {
+                tracks.shuffled()
+            } else {
+                tracks
+            }
+            val initialIdx = if (shuffle) 0 else startIndex.coerceIn(0, orderedTracks.lastIndex)
+
+            // Fast path: if all tracks already have stream parts, load immediately
+            if (orderedTracks.all { it.primaryPart != null }) {
+                val pairs = orderedTracks.mapNotNull { t ->
+                    buildMediaItem(t, session.loudnessLevelingEnabled)?.let { t to it }
+                }
+                if (pairs.isEmpty()) {
+                    showToast("No playable audio streams found")
+                    return@launch
+                }
+                currentTrackList = pairs.map { it.first }.toMutableList()
+                val resolvedStart = initialIdx.coerceIn(0, pairs.lastIndex)
+                ctrl.volume = 1f
+                ctrl.shuffleModeEnabled = false
+                ctrl.setMediaItems(pairs.map { it.second }, resolvedStart, 0L)
+                ctrl.prepare()
+                ctrl.play()
+
+                val activeTrack = currentTrackList[resolvedStart]
+                syncFromPlayer()
+                loadPaletteAndLyrics(activeTrack)
+                runGuestDjIfNeeded(activeTrack)
                 return@launch
             }
 
-            currentTrackList = pairs.map { it.first }.toMutableList()
-            val mediaItems = pairs.map { it.second }
-            val resolvedStart = if (!targetKey.isNullOrBlank()) {
-                currentTrackList.indexOfFirst { it.resolvedRatingKey == targetKey }
-                    .takeIf { it >= 0 } ?: startIndex.coerceIn(0, mediaItems.lastIndex)
-            } else {
-                startIndex.coerceIn(0, mediaItems.lastIndex)
+            // Instant-start path for unhydrated lists (folders/search): hydrate & play first track immediately,
+            // then hydrate the remaining queue in parallel in the background!
+            val firstTrackRaw = orderedTracks[initialIdx]
+            val firstHydrated = withContext(Dispatchers.IO) { repository.hydrateTrackIfNeeded(firstTrackRaw) }
+            val firstItem = buildMediaItem(firstHydrated, session.loudnessLevelingEnabled)
+            if (firstItem == null) {
+                showToast("Couldn't stream \"${firstTrackRaw.title}\"")
+                return@launch
             }
 
+            currentTrackList = mutableListOf(firstHydrated)
             ctrl.volume = 1f
-            ctrl.shuffleModeEnabled = shuffle
-            ctrl.setMediaItems(mediaItems, resolvedStart, 0L)
+            ctrl.shuffleModeEnabled = false
+            ctrl.setMediaItems(listOf(firstItem), 0, 0L)
             ctrl.prepare()
             ctrl.play()
-
-            val activeTrack = currentTrackList[resolvedStart]
             syncFromPlayer()
-            loadPaletteAndLyrics(activeTrack)
-            runGuestDjIfNeeded(activeTrack)
+            loadPaletteAndLyrics(firstHydrated)
+            runGuestDjIfNeeded(firstHydrated)
+
+            val remaining = orderedTracks.filterIndexed { idx, _ -> idx != initialIdx }
+            if (remaining.isNotEmpty()) {
+                backgroundQueueJob = scope.launch {
+                    val restPairs = hydrateTracksInParallel(remaining, session.loudnessLevelingEnabled)
+                    if (restPairs.isNotEmpty() && isActive) {
+                        currentTrackList.addAll(restPairs.map { it.first })
+                        ctrl.addMediaItems(restPairs.map { it.second })
+                        syncFromPlayer()
+                    }
+                }
+            }
         }
     }
 
     fun playNext(tracks: List<PlexMetadata>, label: String? = null) {
         if (tracks.isEmpty()) return
         scope.launch {
-            val ctrl = controller ?: return@launch
+            val ctrl = awaitController() ?: return@launch
             if (currentTrackList.isEmpty()) {
                 playTracks(tracks, 0, false)
                 return@launch
             }
             val session = repository.sessionFlow.first()
-            val pairs = hydrateAndBuildPairs(tracks, session.loudnessLevelingEnabled)
+            val pairs = hydrateTracksInParallel(tracks, session.loudnessLevelingEnabled)
             if (pairs.isEmpty()) {
                 showToast("No playable audio streams found")
                 return@launch
+            }
+            // If shuffle mode was toggled on, materialize the remaining queue order so Play Next plays literally next
+            if (ctrl.shuffleModeEnabled) {
+                ctrl.shuffleModeEnabled = false
             }
             val insertIdx = (ctrl.currentMediaItemIndex + 1).coerceIn(0, currentTrackList.size)
             currentTrackList.addAll(insertIdx, pairs.map { it.first })
@@ -260,13 +339,13 @@ class PlaybackController(
     fun appendToQueue(tracks: List<PlexMetadata>, label: String? = null) {
         if (tracks.isEmpty()) return
         scope.launch {
-            val ctrl = controller ?: return@launch
+            val ctrl = awaitController() ?: return@launch
             if (currentTrackList.isEmpty()) {
                 playTracks(tracks, 0, false)
                 return@launch
             }
             val session = repository.sessionFlow.first()
-            val pairs = hydrateAndBuildPairs(tracks, session.loudnessLevelingEnabled)
+            val pairs = hydrateTracksInParallel(tracks, session.loudnessLevelingEnabled)
             if (pairs.isEmpty()) {
                 showToast("No playable audio streams found")
                 return@launch
@@ -340,7 +419,7 @@ class PlaybackController(
             }
 
             if (picks.isNotEmpty()) {
-                val pairs = hydrateAndBuildPairs(picks, session.loudnessLevelingEnabled)
+                val pairs = hydrateTracksInParallel(picks, session.loudnessLevelingEnabled)
                 if (pairs.isEmpty()) return@launch
                 if (mode == DjMode.FREEZE) {
                     currentTrackList.addAll(pairs.map { it.first })
@@ -474,7 +553,7 @@ class PlaybackController(
             sourceFormat = track?.audioQualityLabel?.ifBlank { "Lossless Stream" } ?: "—",
             transport = "Direct Play • Gapless",
             loudnessGain = gainStr,
-            outputEngine = "Media3 ExoPlayer • Stereo DSP",
+            outputEngine = "Media3 ExoPlayer • 256-pt FFT DSP",
         )
         _state.update { prev ->
             prev.copy(
@@ -498,38 +577,52 @@ class PlaybackController(
     private fun startTicker() {
         tickerJob?.cancel()
         tickerJob = scope.launch {
+            var tickCount = 0
             while (isActive) {
                 val ctrl = controller
                 if (ctrl != null && ctrl.isPlaying) {
                     val pos = ctrl.currentPosition.coerceAtLeast(0L)
                     val dur = ctrl.duration.coerceAtLeast(0L)
-                    _state.update { it.copy(positionMs = pos, durationMs = dur.coerceAtLeast(it.durationMs)) }
 
-                    // Smooth Sweet Fades volume ramp on track transitions when Sleep Timer isn't active
-                    if (_state.value.sleepTimerRemainingSec == null && dur > 10_000L && ctrl.hasNextMediaItem()) {
+                    // Smooth 60ms Sweet Fades ONLY between different albums (preserves true gapless album playback!)
+                    val curIdx = ctrl.currentMediaItemIndex
+                    val curTrack = currentTrackList.getOrNull(curIdx)
+                    val nextTrack = currentTrackList.getOrNull(curIdx + 1)
+                    val sameAlbumNext = curTrack != null && nextTrack != null &&
+                        !curTrack.parentRatingKey.isNullOrBlank() &&
+                        curTrack.parentRatingKey == nextTrack.parentRatingKey
+
+                    if (_state.value.sleepTimerRemainingSec == null && dur > 10_000L && ctrl.hasNextMediaItem() && !sameAlbumNext) {
                         val sweetFades = runCatching { repository.sessionFlow.first().sweetFadesEnabled }.getOrDefault(false)
                         if (sweetFades) {
                             val remainingMs = dur - pos
                             val targetVol = when {
-                                remainingMs in 1L..2_500L -> (remainingMs / 2_500f).coerceIn(0.15f, 1f)
-                                pos in 0L..1_200L -> (pos / 1_200f).coerceIn(0.25f, 1f)
+                                remainingMs in 1L..2_400L -> (remainingMs / 2_400f).coerceIn(0.12f, 1f)
+                                pos in 0L..1_000L -> (pos / 1_000f).coerceIn(0.25f, 1f)
                                 else -> 1f
                             }
-                            if (kotlin.math.abs(ctrl.volume - targetVol) > 0.03f) {
+                            if (kotlin.math.abs(ctrl.volume - targetVol) > 0.015f) {
                                 ctrl.volume = targetVol
                             }
                         } else if (ctrl.volume < 0.99f) {
                             ctrl.volume = 1f
                         }
+                    } else if (_state.value.sleepTimerRemainingSec == null && ctrl.volume < 0.99f) {
+                        ctrl.volume = 1f
                     }
 
-                    val now = System.currentTimeMillis()
-                    if (now - lastTimelineReportMs > 15_000L) {
-                        lastTimelineReportMs = now
-                        reportTimelineNow("playing")
+                    // Update UI progress every ~300ms (5 * 60ms) to keep Compose recompositions light
+                    if (tickCount % 5 == 0) {
+                        _state.update { it.copy(positionMs = pos, durationMs = dur.coerceAtLeast(it.durationMs)) }
+                        val now = System.currentTimeMillis()
+                        if (now - lastTimelineReportMs > 15_000L) {
+                            lastTimelineReportMs = now
+                            reportTimelineNow("playing")
+                        }
                     }
+                    tickCount++
                 }
-                delay(350L)
+                delay(60L)
             }
         }
     }
@@ -587,6 +680,7 @@ class PlaybackController(
 
     fun release() {
         tickerJob?.cancel()
+        backgroundQueueJob?.cancel()
         sleepJob?.cancel()
         toastJob?.cancel()
         controller?.release()

@@ -34,7 +34,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -42,11 +41,11 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import com.amptv.plex.data.local.AmpSession
 import com.amptv.plex.data.plex.PlexMetadata
+import com.amptv.plex.data.repository.PagedMediaResult
 import com.amptv.plex.data.repository.PlexRepository
 import com.amptv.plex.ui.components.AmpMediaCard
 import com.amptv.plex.ui.components.AmpPillButton
 import com.amptv.plex.ui.theme.AmpColors
-import kotlinx.coroutines.launch
 
 private enum class LibraryFilter(val label: String, val icon: ImageVector) {
     ALBUMS_RECENT("Recent Albums", Icons.Rounded.Album),
@@ -57,6 +56,11 @@ private enum class LibraryFilter(val label: String, val icon: ImageVector) {
     COLLECTIONS("Collections", Icons.Rounded.CollectionsBookmark),
 }
 
+private data class LetterJump(
+    val label: String,
+    val serverOffset: Int,
+)
+
 private const val PAGE_SIZE = 60
 
 @Composable
@@ -65,29 +69,51 @@ fun LibraryScreen(
     repository: PlexRepository,
     onOpenItem: (PlexMetadata) -> Unit,
 ) {
-    val scope = rememberCoroutineScope()
     val sectionId = session.musicSectionId ?: return
     var filter by remember { mutableStateOf(LibraryFilter.ALBUMS_RECENT) }
     var items by remember { mutableStateOf<List<PlexMetadata>>(emptyList()) }
     var totalSize by remember { mutableIntStateOf(0) }
+    var pageBaseOffset by remember { mutableIntStateOf(0) }
     var loading by remember { mutableStateOf(true) }
     var loadingMore by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var retryTick by remember { mutableIntStateOf(0) }
     var selectedLetter by remember { mutableStateOf<String?>(null) }
+    var letterJumps by remember { mutableStateOf<List<LetterJump>>(emptyList()) }
 
     val gridState = rememberLazyGridState()
     val isPagedFilter = filter == LibraryFilter.ALBUMS_RECENT ||
         filter == LibraryFilter.ALBUMS_AZ ||
         filter == LibraryFilter.ARTISTS
 
-    LaunchedEffect(sectionId, filter, retryTick) {
+    // Load full server-side A–Z character index for Albums A–Z and Artists
+    LaunchedEffect(sectionId, filter) {
+        letterJumps = if (filter == LibraryFilter.ALBUMS_AZ || filter == LibraryFilter.ARTISTS) {
+            val mediaType = if (filter == LibraryFilter.ARTISTS) 8 else 9
+            val dirs = runCatching { repository.getFirstCharacters(sectionId, mediaType) }.getOrDefault(emptyList())
+            var runningOffset = 0
+            dirs.mapNotNull { dir ->
+                val count = dir.size ?: 0
+                val lbl = dir.title.ifBlank { dir.key }
+                if (lbl.isBlank() || count <= 0) {
+                    null
+                } else {
+                    val jump = LetterJump(label = lbl, serverOffset = runningOffset)
+                    runningOffset += count
+                    jump
+                }
+            }
+        } else {
+            emptyList()
+        }
+    }
+
+    LaunchedEffect(sectionId, filter, pageBaseOffset, retryTick) {
         loading = true
         errorMessage = null
-        selectedLetter = null
-        gridState.scrollToItem(0)
+        runCatching { gridState.scrollToItem(0) }
 
-        if (filter == LibraryFilter.ALBUMS_RECENT && items.isEmpty()) {
+        if (filter == LibraryFilter.ALBUMS_RECENT && pageBaseOffset == 0 && items.isEmpty()) {
             items = runCatching { repository.getCachedAlbums() }.getOrDefault(emptyList())
         } else {
             items = emptyList()
@@ -95,20 +121,20 @@ fun LibraryScreen(
 
         val result = runCatching {
             when (filter) {
-                LibraryFilter.ALBUMS_RECENT -> repository.getAlbumsPaged(sectionId, "addedAt:desc", 0, PAGE_SIZE)
-                LibraryFilter.ALBUMS_AZ -> repository.getAlbumsPaged(sectionId, "titleSort:asc", 0, PAGE_SIZE)
-                LibraryFilter.ARTISTS -> repository.getArtistsPaged(sectionId, "titleSort:asc", 0, PAGE_SIZE)
+                LibraryFilter.ALBUMS_RECENT -> repository.getAlbumsPaged(sectionId, "addedAt:desc", pageBaseOffset, PAGE_SIZE)
+                LibraryFilter.ALBUMS_AZ -> repository.getAlbumsPaged(sectionId, "titleSort:asc", pageBaseOffset, PAGE_SIZE)
+                LibraryFilter.ARTISTS -> repository.getArtistsPaged(sectionId, "titleSort:asc", pageBaseOffset, PAGE_SIZE)
                 LibraryFilter.FOLDERS -> {
                     val f = repository.getFolderContents(sectionId, null)
-                    com.amptv.plex.data.repository.PagedMediaResult(f, f.size)
+                    PagedMediaResult(f, f.size)
                 }
                 LibraryFilter.PLAYLISTS -> {
                     val p = repository.getPlaylists()
-                    com.amptv.plex.data.repository.PagedMediaResult(p, p.size)
+                    PagedMediaResult(p, p.size)
                 }
                 LibraryFilter.COLLECTIONS -> {
                     val c = repository.getCollections(sectionId)
-                    com.amptv.plex.data.repository.PagedMediaResult(c, c.size)
+                    PagedMediaResult(c, c.size)
                 }
             }
         }
@@ -121,19 +147,20 @@ fun LibraryScreen(
         loading = false
     }
 
-    // Infinite scroll pagination for large libraries
-    val shouldLoadMore by remember(items.size, totalSize, isPagedFilter, loading, loadingMore) {
+    // Infinite scroll pagination continuing from pageBaseOffset + items.size
+    val shouldLoadMore by remember(items.size, pageBaseOffset, totalSize, isPagedFilter, loading, loadingMore) {
         derivedStateOf {
-            if (!isPagedFilter || loading || loadingMore || items.size >= totalSize) return@derivedStateOf false
+            if (!isPagedFilter || loading || loadingMore) return@derivedStateOf false
+            if (pageBaseOffset + items.size >= totalSize) return@derivedStateOf false
             val lastVisible = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            lastVisible >= (items.size - 18).coerceAtLeast(0)
+            lastVisible >= (items.size - 16).coerceAtLeast(0)
         }
     }
 
     LaunchedEffect(shouldLoadMore) {
         if (!shouldLoadMore) return@LaunchedEffect
         loadingMore = true
-        val start = items.size
+        val start = pageBaseOffset + items.size
         val nextPage = runCatching {
             when (filter) {
                 LibraryFilter.ALBUMS_RECENT -> repository.getAlbumsPaged(sectionId, "addedAt:desc", start, PAGE_SIZE)
@@ -146,35 +173,9 @@ fun LibraryScreen(
             items = items + nextPage.items
             totalSize = nextPage.totalSize
         } else {
-            totalSize = items.size
+            totalSize = pageBaseOffset + items.size
         }
         loadingMore = false
-    }
-
-    val displayedItems = remember(items, selectedLetter) {
-        val letter = selectedLetter
-        if (letter == null) {
-            items
-        } else if (letter == "#") {
-            items.filter { it.title.firstOrNull()?.isLetter() != true }
-        } else {
-            items.filter { it.title.startsWith(letter, ignoreCase = true) }
-        }
-    }
-
-    val availableLetters = remember(items, filter) {
-        if (filter != LibraryFilter.ALBUMS_AZ && filter != LibraryFilter.ARTISTS) {
-            emptyList()
-        } else {
-            items.mapNotNull { item ->
-                val ch = item.title.firstOrNull()?.uppercaseChar()
-                when {
-                    ch == null -> null
-                    ch in 'A'..'Z' -> ch.toString()
-                    else -> "#"
-                }
-            }.distinct().sortedWith(compareBy<String> { it == "#" }.thenBy { it })
-        }
     }
 
     Column(
@@ -197,12 +198,18 @@ fun LibraryScreen(
                     label = option.label,
                     icon = option.icon,
                     selected = filter == option,
-                    onClick = { filter = option },
+                    onClick = {
+                        if (filter != option) {
+                            filter = option
+                            selectedLetter = null
+                            pageBaseOffset = 0
+                        }
+                    },
                 )
             }
         }
 
-        if (availableLetters.size > 1) {
+        if (letterJumps.size > 1) {
             Spacer(Modifier.height(10.dp))
             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 item(key = "letter_all") {
@@ -211,20 +218,25 @@ fun LibraryScreen(
                         selected = selectedLetter == null,
                         onClick = {
                             selectedLetter = null
-                            scope.launch { gridState.scrollToItem(0) }
+                            pageBaseOffset = 0
                         },
                     )
                 }
                 itemsIndexed(
-                    items = availableLetters,
-                    key = { _, letter -> "letter_$letter" },
-                ) { _, letter ->
+                    items = letterJumps,
+                    key = { idx, jump -> "letter_${idx}_${jump.label}" },
+                ) { _, jump ->
                     AmpPillButton(
-                        label = letter,
-                        selected = selectedLetter == letter,
+                        label = jump.label,
+                        selected = selectedLetter == jump.label,
                         onClick = {
-                            selectedLetter = if (selectedLetter == letter) null else letter
-                            scope.launch { gridState.scrollToItem(0) }
+                            if (selectedLetter == jump.label) {
+                                selectedLetter = null
+                                pageBaseOffset = 0
+                            } else {
+                                selectedLetter = jump.label
+                                pageBaseOffset = jump.serverOffset
+                            }
                         },
                     )
                 }
@@ -257,7 +269,7 @@ fun LibraryScreen(
                     }
                 }
             }
-            displayedItems.isEmpty() -> {
+            items.isEmpty() -> {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
                         text = "No ${filter.label.lowercase()} found",
@@ -275,8 +287,8 @@ fun LibraryScreen(
                     verticalArrangement = Arrangement.spacedBy(24.dp),
                 ) {
                     itemsIndexed(
-                        items = displayedItems,
-                        key = { idx, item -> "${filter.name}_${idx}_${item.resolvedRatingKey}_${item.key}_${item.title}" },
+                        items = items,
+                        key = { idx, item -> "${filter.name}_${pageBaseOffset}_${idx}_${item.resolvedRatingKey}_${item.key}_${item.title}" },
                     ) { _, item ->
                         val sub = when {
                             item.type == "playlist" -> item.leafCount?.let { "$it tracks" } ?: "Playlist"

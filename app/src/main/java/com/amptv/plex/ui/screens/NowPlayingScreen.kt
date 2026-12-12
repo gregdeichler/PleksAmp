@@ -62,6 +62,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -74,6 +76,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.media3.common.Player
 import coil3.compose.AsyncImage
 import com.amptv.plex.audio.DynamicPalette
@@ -587,33 +591,43 @@ fun NowPlayingScreen(
         }
 
         if (showSignalPath) {
-            Box(
-                modifier = Modifier.fillMaxSize().background(Color(0xCC050608)),
-                contentAlignment = Alignment.Center,
+            val closeFocus = remember { FocusRequester() }
+            Dialog(
+                onDismissRequest = { showSignalPath = false },
+                properties = DialogProperties(usePlatformDefaultWidth = false),
             ) {
-                Surface(
-                    shape = RoundedCornerShape(24.dp),
-                    color = AmpColors.SurfaceElevated,
-                    border = BorderStroke(1.5.dp, accent),
-                    shadowElevation = 28.dp,
+                LaunchedEffect(Unit) {
+                    runCatching { closeFocus.requestFocus() }
+                }
+                Box(
+                    modifier = Modifier.fillMaxSize().background(Color(0xCC050608)),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Column(
-                        modifier = Modifier.padding(30.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    Surface(
+                        shape = RoundedCornerShape(24.dp),
+                        color = AmpColors.SurfaceElevated,
+                        border = BorderStroke(1.5.dp, accent),
+                        shadowElevation = 28.dp,
                     ) {
-                        Text("Audio Signal Path", style = MaterialTheme.typography.headlineMedium, color = accent)
-                        SignalPathStep("1. Source", playbackState.signalPath.sourceFormat)
-                        SignalPathStep("2. Transport", playbackState.signalPath.transport)
-                        SignalPathStep("3. Loudness DSP", playbackState.signalPath.loudnessGain)
-                        SignalPathStep("4. Output Stage", playbackState.signalPath.outputEngine)
-                        Spacer(Modifier.height(6.dp))
-                        AmpPillButton(
-                            label = "Close",
-                            icon = Icons.Rounded.Close,
-                            selected = true,
-                            accentColor = accent,
-                            onClick = { showSignalPath = false },
-                        )
+                        Column(
+                            modifier = Modifier.padding(30.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Text("Audio Signal Path", style = MaterialTheme.typography.headlineMedium, color = accent)
+                            SignalPathStep("1. Source", playbackState.signalPath.sourceFormat)
+                            SignalPathStep("2. Transport", playbackState.signalPath.transport)
+                            SignalPathStep("3. Loudness DSP", playbackState.signalPath.loudnessGain)
+                            SignalPathStep("4. Output Stage", playbackState.signalPath.outputEngine)
+                            Spacer(Modifier.height(6.dp))
+                            AmpPillButton(
+                                label = "Close",
+                                icon = Icons.Rounded.Close,
+                                selected = true,
+                                accentColor = accent,
+                                modifier = Modifier.focusRequester(closeFocus),
+                                onClick = { showSignalPath = false },
+                            )
+                        }
                     }
                 }
             }

@@ -9,6 +9,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -39,9 +40,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import coil3.compose.setSingletonImageLoaderFactory
 import com.amptv.plex.audio.PlaybackController
 import com.amptv.plex.data.plex.PlexMetadata
@@ -135,6 +143,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 private fun AmpTvRoot(
     repository: PlexRepository,
@@ -288,95 +297,16 @@ private fun AmpTvRoot(
 
             Box(modifier = Modifier.weight(1f).fillMaxSize()) {
                 val route = backStack.lastOrNull()
-                if (route != null) {
-                    when (route) {
-                        is DetailRoute.Album -> AlbumDetailScreen(
-                            albumRatingKey = route.ratingKey,
-                            repository = repository,
-                            onBack = ::popRoute,
-                            onOpenAlbum = { if (it.isNotBlank()) pushRoute(DetailRoute.Album(it)) },
-                            onPlayTracks = ::playTracksAndFocus,
-                            onPlayNext = { tracks, label -> playbackController.playNext(tracks, label) },
-                            onAddToQueue = { tracks, label -> playbackController.appendToQueue(tracks, label) },
-                        )
-                        is DetailRoute.Artist -> ArtistDetailScreen(
-                            session = activeSession,
-                            artistRatingKey = route.ratingKey,
-                            repository = repository,
-                            onBack = ::popRoute,
-                            onOpenAlbum = { if (it.isNotBlank()) pushRoute(DetailRoute.Album(it)) },
-                            onPlayTracks = ::playTracksAndFocus,
-                        )
-                        is DetailRoute.Playlist -> FolderDetailScreen(
-                            mode = ContainerBrowseMode.PLAYLIST,
-                            session = activeSession,
-                            targetKey = route.ratingKey,
-                            title = route.title,
-                            breadcrumbs = listOf("Playlists", route.title),
-                            thumbPath = route.thumb,
-                            repository = repository,
-                            onBack = ::popRoute,
-                            onOpenSubfolder = { key, title ->
-                                pushRoute(DetailRoute.Folder(key, title, listOf(route.title, title)))
-                            },
-                            onOpenAlbum = { if (it.isNotBlank()) pushRoute(DetailRoute.Album(it)) },
-                            onOpenArtist = { if (it.isNotBlank()) pushRoute(DetailRoute.Artist(it)) },
-                            onPlayTracks = ::playTracksAndFocus,
-                            onPlayNext = { tracks, label -> playbackController.playNext(tracks, label) },
-                            onAddToQueue = { tracks, label -> playbackController.appendToQueue(tracks, label) },
-                        )
-                        is DetailRoute.Collection -> FolderDetailScreen(
-                            mode = ContainerBrowseMode.COLLECTION,
-                            session = activeSession,
-                            targetKey = route.ratingKey,
-                            title = route.title,
-                            breadcrumbs = listOf("Collections", route.title),
-                            thumbPath = route.thumb,
-                            repository = repository,
-                            onBack = ::popRoute,
-                            onOpenSubfolder = { key, title ->
-                                pushRoute(DetailRoute.Folder(key, title, listOf(route.title, title)))
-                            },
-                            onOpenAlbum = { if (it.isNotBlank()) pushRoute(DetailRoute.Album(it)) },
-                            onOpenArtist = { if (it.isNotBlank()) pushRoute(DetailRoute.Artist(it)) },
-                            onPlayTracks = ::playTracksAndFocus,
-                            onPlayNext = { tracks, label -> playbackController.playNext(tracks, label) },
-                            onAddToQueue = { tracks, label -> playbackController.appendToQueue(tracks, label) },
-                        )
-                        is DetailRoute.Folder -> FolderDetailScreen(
-                            mode = ContainerBrowseMode.FOLDER,
-                            session = activeSession,
-                            targetKey = route.folderKey,
-                            title = route.title,
-                            breadcrumbs = route.breadcrumbs,
-                            thumbPath = null,
-                            repository = repository,
-                            onBack = ::popRoute,
-                            onOpenSubfolder = { key, subTitle ->
-                                pushRoute(
-                                    DetailRoute.Folder(
-                                        folderKey = key,
-                                        title = subTitle,
-                                        breadcrumbs = route.breadcrumbs + subTitle,
-                                    )
-                                )
-                            },
-                            onOpenAlbum = { if (it.isNotBlank()) pushRoute(DetailRoute.Album(it)) },
-                            onOpenArtist = { if (it.isNotBlank()) pushRoute(DetailRoute.Artist(it)) },
-                            onPlayTracks = ::playTracksAndFocus,
-                            onPlayNext = { tracks, label -> playbackController.playNext(tracks, label) },
-                            onAddToQueue = { tracks, label -> playbackController.appendToQueue(tracks, label) },
-                        )
-                        DetailRoute.ProfileSwitch -> ProfileSwitchScreen(
-                            repository = repository,
-                            onBack = ::popRoute,
-                            onUserSwitched = {
-                                backStack.clear()
-                                selectedTab = NavTab.HOME
-                            },
-                        )
-                    }
-                } else {
+                // Keep the active tab mounted underneath detail screens so Back preserves scroll state without refetching
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer { alpha = if (route != null) 0f else 1f }
+                        .focusProperties {
+                            enter = { if (route != null) FocusRequester.Cancel else FocusRequester.Default }
+                        }
+                        .focusGroup(),
+                ) {
                     when (selectedTab) {
                         NavTab.HOME -> HomeScreen(
                             session = activeSession,
@@ -423,6 +353,102 @@ private fun AmpTvRoot(
                     }
                 }
 
+                if (route != null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(AmpColors.Obsidian),
+                    ) {
+                        when (route) {
+                            is DetailRoute.Album -> AlbumDetailScreen(
+                                albumRatingKey = route.ratingKey,
+                                repository = repository,
+                                onBack = ::popRoute,
+                                onOpenAlbum = { if (it.isNotBlank()) pushRoute(DetailRoute.Album(it)) },
+                                onPlayTracks = ::playTracksAndFocus,
+                                onPlayNext = { tracks, label -> playbackController.playNext(tracks, label) },
+                                onAddToQueue = { tracks, label -> playbackController.appendToQueue(tracks, label) },
+                            )
+                            is DetailRoute.Artist -> ArtistDetailScreen(
+                                session = activeSession,
+                                artistRatingKey = route.ratingKey,
+                                repository = repository,
+                                onBack = ::popRoute,
+                                onOpenAlbum = { if (it.isNotBlank()) pushRoute(DetailRoute.Album(it)) },
+                                onPlayTracks = ::playTracksAndFocus,
+                            )
+                            is DetailRoute.Playlist -> FolderDetailScreen(
+                                mode = ContainerBrowseMode.PLAYLIST,
+                                session = activeSession,
+                                targetKey = route.ratingKey,
+                                title = route.title,
+                                breadcrumbs = listOf("Playlists", route.title),
+                                thumbPath = route.thumb,
+                                repository = repository,
+                                onBack = ::popRoute,
+                                onOpenSubfolder = { key, title ->
+                                    pushRoute(DetailRoute.Folder(key, title, listOf(route.title, title)))
+                                },
+                                onOpenAlbum = { if (it.isNotBlank()) pushRoute(DetailRoute.Album(it)) },
+                                onOpenArtist = { if (it.isNotBlank()) pushRoute(DetailRoute.Artist(it)) },
+                                onPlayTracks = ::playTracksAndFocus,
+                                onPlayNext = { tracks, label -> playbackController.playNext(tracks, label) },
+                                onAddToQueue = { tracks, label -> playbackController.appendToQueue(tracks, label) },
+                            )
+                            is DetailRoute.Collection -> FolderDetailScreen(
+                                mode = ContainerBrowseMode.COLLECTION,
+                                session = activeSession,
+                                targetKey = route.ratingKey,
+                                title = route.title,
+                                breadcrumbs = listOf("Collections", route.title),
+                                thumbPath = route.thumb,
+                                repository = repository,
+                                onBack = ::popRoute,
+                                onOpenSubfolder = { key, title ->
+                                    pushRoute(DetailRoute.Folder(key, title, listOf(route.title, title)))
+                                },
+                                onOpenAlbum = { if (it.isNotBlank()) pushRoute(DetailRoute.Album(it)) },
+                                onOpenArtist = { if (it.isNotBlank()) pushRoute(DetailRoute.Artist(it)) },
+                                onPlayTracks = ::playTracksAndFocus,
+                                onPlayNext = { tracks, label -> playbackController.playNext(tracks, label) },
+                                onAddToQueue = { tracks, label -> playbackController.appendToQueue(tracks, label) },
+                            )
+                            is DetailRoute.Folder -> FolderDetailScreen(
+                                mode = ContainerBrowseMode.FOLDER,
+                                session = activeSession,
+                                targetKey = route.folderKey,
+                                title = route.title,
+                                breadcrumbs = route.breadcrumbs,
+                                thumbPath = null,
+                                repository = repository,
+                                onBack = ::popRoute,
+                                onOpenSubfolder = { key, subTitle ->
+                                    pushRoute(
+                                        DetailRoute.Folder(
+                                            folderKey = key,
+                                            title = subTitle,
+                                            breadcrumbs = route.breadcrumbs + subTitle,
+                                        )
+                                    )
+                                },
+                                onOpenAlbum = { if (it.isNotBlank()) pushRoute(DetailRoute.Album(it)) },
+                                onOpenArtist = { if (it.isNotBlank()) pushRoute(DetailRoute.Artist(it)) },
+                                onPlayTracks = ::playTracksAndFocus,
+                                onPlayNext = { tracks, label -> playbackController.playNext(tracks, label) },
+                                onAddToQueue = { tracks, label -> playbackController.appendToQueue(tracks, label) },
+                            )
+                            DetailRoute.ProfileSwitch -> ProfileSwitchScreen(
+                                repository = repository,
+                                onBack = ::popRoute,
+                                onUserSwitched = {
+                                    backStack.clear()
+                                    selectedTab = NavTab.HOME
+                                },
+                            )
+                        }
+                    }
+                }
+
                 val keepAwake = playbackState.isPlaying && selectedTab == NavTab.NOW_PLAYING
                 val activity = androidx.compose.ui.platform.LocalContext.current as? ComponentActivity
                 DisposableEffect(keepAwake) {
@@ -451,88 +477,98 @@ private fun AmpTvRoot(
             }
         }
 
-        // Track quick-action overlay when selecting a song while music is already playing
+        // Track quick-action modal dialog (traps D-pad focus and auto-focuses Play Now)
         val chosenTrack = pendingTrackAction
         if (chosenTrack != null) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color(0xBB050608)),
-                contentAlignment = Alignment.Center,
+            val playNowFocus = remember { FocusRequester() }
+            Dialog(
+                onDismissRequest = { pendingTrackAction = null },
+                properties = DialogProperties(usePlatformDefaultWidth = false),
             ) {
-                Surface(
-                    shape = RoundedCornerShape(22.dp),
-                    color = AmpColors.SurfaceElevated,
-                    border = BorderStroke(1.5.dp, playbackState.palette.accent.copy(alpha = 0.7f)),
-                    shadowElevation = 24.dp,
+                LaunchedEffect(chosenTrack) {
+                    runCatching { playNowFocus.requestFocus() }
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color(0xBB050608)),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Column(
-                        modifier = Modifier.padding(28.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
+                    Surface(
+                        shape = RoundedCornerShape(22.dp),
+                        color = AmpColors.SurfaceElevated,
+                        border = BorderStroke(1.5.dp, playbackState.palette.accent.copy(alpha = 0.7f)),
+                        shadowElevation = 24.dp,
                     ) {
-                        Text(
-                            text = chosenTrack.title,
-                            style = MaterialTheme.typography.headlineMedium,
-                            color = AmpColors.TextPrimary,
-                        )
-                        Text(
-                            text = listOfNotNull(chosenTrack.grandparentTitle, chosenTrack.parentTitle).joinToString(" • "),
-                            style = MaterialTheme.typography.titleMedium,
-                            color = AmpColors.TextSecondary,
-                        )
-                        Spacer(Modifier.height(22.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            AmpPillButton(
-                                label = "Play Now",
-                                icon = Icons.Rounded.PlayArrow,
-                                selected = true,
-                                onClick = { playTracksAndFocus(listOf(chosenTrack), 0, false) },
+                        Column(
+                            modifier = Modifier.padding(28.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Text(
+                                text = chosenTrack.title,
+                                style = MaterialTheme.typography.headlineMedium,
+                                color = AmpColors.TextPrimary,
                             )
-                            AmpPillButton(
-                                label = "Play Next",
-                                icon = Icons.Rounded.QueuePlayNext,
-                                onClick = {
-                                    playbackController.playNext(listOf(chosenTrack))
-                                    pendingTrackAction = null
-                                },
+                            Text(
+                                text = listOfNotNull(chosenTrack.grandparentTitle, chosenTrack.parentTitle).joinToString(" • "),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = AmpColors.TextSecondary,
                             )
-                            AmpPillButton(
-                                label = "Add to Queue",
-                                icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
-                                onClick = {
-                                    playbackController.appendToQueue(listOf(chosenTrack))
-                                    pendingTrackAction = null
-                                },
-                            )
-                        }
-                        Spacer(Modifier.height(12.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            AmpPillButton(
-                                label = "Track Radio",
-                                icon = Icons.Rounded.Radio,
-                                onClick = {
-                                    pendingTrackAction = null
-                                    scope.launch {
-                                        val sim = repository.getSonicallySimilarTracks(chosenTrack.ratingKey)
-                                        playTracksAndFocus(listOf(chosenTrack) + sim, 0, false)
-                                    }
-                                },
-                            )
-                            if (!chosenTrack.parentRatingKey.isNullOrBlank()) {
+                            Spacer(Modifier.height(22.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                 AmpPillButton(
-                                    label = "Go to Album",
-                                    icon = Icons.Rounded.Album,
+                                    label = "Play Now",
+                                    icon = Icons.Rounded.PlayArrow,
+                                    selected = true,
+                                    modifier = Modifier.focusRequester(playNowFocus),
+                                    onClick = { playTracksAndFocus(listOf(chosenTrack), 0, false) },
+                                )
+                                AmpPillButton(
+                                    label = "Play Next",
+                                    icon = Icons.Rounded.QueuePlayNext,
                                     onClick = {
+                                        playbackController.playNext(listOf(chosenTrack))
                                         pendingTrackAction = null
-                                        pushRoute(DetailRoute.Album(chosenTrack.parentRatingKey))
+                                    },
+                                )
+                                AmpPillButton(
+                                    label = "Add to Queue",
+                                    icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                                    onClick = {
+                                        playbackController.appendToQueue(listOf(chosenTrack))
+                                        pendingTrackAction = null
                                     },
                                 )
                             }
-                            AmpPillButton(
-                                label = "Cancel",
-                                icon = Icons.Rounded.Close,
-                                onClick = { pendingTrackAction = null },
-                            )
+                            Spacer(Modifier.height(12.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                AmpPillButton(
+                                    label = "Track Radio",
+                                    icon = Icons.Rounded.Radio,
+                                    onClick = {
+                                        pendingTrackAction = null
+                                        scope.launch {
+                                            val sim = repository.getSonicallySimilarTracks(chosenTrack.ratingKey)
+                                            playTracksAndFocus(listOf(chosenTrack) + sim, 0, false)
+                                        }
+                                    },
+                                )
+                                if (!chosenTrack.parentRatingKey.isNullOrBlank()) {
+                                    AmpPillButton(
+                                        label = "Go to Album",
+                                        icon = Icons.Rounded.Album,
+                                        onClick = {
+                                            pendingTrackAction = null
+                                            pushRoute(DetailRoute.Album(chosenTrack.parentRatingKey))
+                                        },
+                                    )
+                                }
+                                AmpPillButton(
+                                    label = "Cancel",
+                                    icon = Icons.Rounded.Close,
+                                    onClick = { pendingTrackAction = null },
+                                )
+                            }
                         }
                     }
                 }
