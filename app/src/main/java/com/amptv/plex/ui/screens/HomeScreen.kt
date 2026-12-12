@@ -238,7 +238,7 @@ fun HomeScreen(
                         AmpMediaCard(
                             title = item.title,
                             subtitle = item.parentTitle ?: item.grandparentTitle ?: item.year?.toString().orEmpty(),
-                            imageUrl = repository.buildThumbUrl(item.bestThumb, 380),
+                            imageUrl = repository.buildThumbUrl(item.bestThumb, 220),
                             circularImage = item.type == "artist",
                             onClick = { onOpenItem(item) },
                         )

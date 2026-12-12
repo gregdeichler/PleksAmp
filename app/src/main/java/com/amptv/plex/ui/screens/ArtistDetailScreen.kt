@@ -1,5 +1,6 @@
 package com.amptv.plex.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -9,9 +10,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -19,6 +22,7 @@ import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -30,8 +34,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import coil3.compose.AsyncImage
 import com.amptv.plex.data.local.AmpSession
 import com.amptv.plex.data.plex.PlexMetadata
 import com.amptv.plex.data.repository.PlexRepository
@@ -116,7 +122,7 @@ fun ArtistDetailScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(top = 32.dp, start = 36.dp, end = 36.dp),
+            .padding(top = 28.dp, start = 36.dp, end = 36.dp),
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -127,14 +133,37 @@ fun ArtistDetailScreen(
                 icon = Icons.AutoMirrored.Rounded.ArrowBack,
                 onClick = onBack,
             )
-            Text(
-                text = artist?.title ?: "Artist",
-                style = MaterialTheme.typography.displaySmall,
-                color = AmpColors.TextPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
-            )
+
+            val portraitUrl = repository.buildThumbUrl(artist?.bestThumb, 200)
+            if (portraitUrl != null) {
+                Surface(
+                    shape = CircleShape,
+                    border = BorderStroke(1.5.dp, AmpColors.Amber.copy(alpha = 0.6f)),
+                ) {
+                    AsyncImage(
+                        model = portraitUrl,
+                        contentDescription = artist?.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.size(58.dp),
+                    )
+                }
+            }
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = artist?.title ?: "Artist",
+                    style = MaterialTheme.typography.headlineLarge,
+                    color = AmpColors.TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = "${albums.size} ${if (albums.size == 1) "album" else "albums"}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = AmpColors.TextSecondary,
+                )
+            }
+
             AmpPillButton(
                 label = "Top Tracks",
                 icon = Icons.Rounded.PlayArrow,
@@ -161,7 +190,7 @@ fun ArtistDetailScreen(
                 },
             )
         }
-        Spacer(Modifier.height(22.dp))
+        Spacer(Modifier.height(20.dp))
 
         LazyVerticalGrid(
             columns = GridCells.Adaptive(minSize = 172.dp),
@@ -176,7 +205,7 @@ fun ArtistDetailScreen(
                 AmpMediaCard(
                     title = album.title,
                     subtitle = album.year?.toString().orEmpty(),
-                    imageUrl = repository.buildThumbUrl(album.bestThumb, 380),
+                    imageUrl = repository.buildThumbUrl(album.bestThumb, 220),
                     onClick = { onOpenAlbum(album.resolvedRatingKey) },
                 )
             }

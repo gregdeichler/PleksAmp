@@ -153,7 +153,7 @@ fun AuthScreen(
                     modifier = Modifier.size(42.dp),
                 )
                 Text(
-                    text = "AmpTV",
+                    text = "PleksAmp",
                     style = MaterialTheme.typography.displaySmall,
                     color = AmpColors.TextPrimary,
                 )

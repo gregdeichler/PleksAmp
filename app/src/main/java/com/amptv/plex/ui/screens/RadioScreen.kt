@@ -129,7 +129,7 @@ fun RadioScreen(
                             AmpMediaCard(
                                 title = station.title,
                                 subtitle = station.summary ?: "Plex Radio",
-                                imageUrl = repository.buildThumbUrl(station.bestThumb, 400),
+                                imageUrl = repository.buildThumbUrl(station.bestThumb, 240),
                                 cardWidth = 184.dp,
                                 onClick = { onPlayStation(station) },
                             )

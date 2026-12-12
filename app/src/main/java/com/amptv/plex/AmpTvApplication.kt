@@ -14,6 +14,8 @@ import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import okio.Path.Companion.toOkioPath
 import java.io.File
+import java.io.PrintWriter
+import java.io.StringWriter
 import java.util.concurrent.TimeUnit
 
 class AmpTvApplication : Application() {
@@ -35,6 +37,7 @@ class AmpTvApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        installCrashRecorder()
 
         // Dedicated dispatcher for Plex JSON API calls so artwork transcodes NEVER starve library browsing
         val apiDispatcher = Dispatcher().apply {
@@ -85,5 +88,33 @@ class AmpTvApplication : Application() {
         authStore = AuthStore(this)
         repository = PlexRepository(authStore, database, apiOkHttpClient)
         playbackController = PlaybackController(this, repository, imageLoader)
+    }
+
+    private fun installCrashRecorder() {
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            runCatching {
+                val sw = StringWriter()
+                throwable.printStackTrace(PrintWriter(sw))
+                File(filesDir, CRASH_LOG_FILE).writeText(sw.toString().take(4000))
+            }
+            previous?.uncaughtException(thread, throwable)
+        }
+    }
+
+    fun readLastCrashSummary(): String? {
+        val f = File(filesDir, CRASH_LOG_FILE)
+        if (!f.exists()) return null
+        return runCatching {
+            f.readLines().take(3).joinToString(" | ").ifBlank { null }
+        }.getOrNull()
+    }
+
+    fun clearCrashLog() {
+        runCatching { File(filesDir, CRASH_LOG_FILE).delete() }
+    }
+
+    companion object {
+        private const val CRASH_LOG_FILE = "last_crash.txt"
     }
 }

@@ -2,6 +2,8 @@ package com.amptv.plex
 
 import android.os.Bundle
 import android.view.KeyEvent
+import android.view.WindowManager
+import androidx.compose.runtime.DisposableEffect
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -120,6 +122,12 @@ class MainActivity : ComponentActivity() {
             }
             KeyEvent.KEYCODE_MEDIA_REWIND -> {
                 playbackController.seekBy(-15_000L)
+                true
+            }
+            KeyEvent.KEYCODE_MEDIA_STOP -> {
+                if (playbackController.state.value.isPlaying) {
+                    playbackController.togglePlayPause()
+                }
                 true
             }
             else -> super.onKeyDown(keyCode, event)
@@ -415,6 +423,19 @@ private fun AmpTvRoot(
                     }
                 }
 
+                val keepAwake = playbackState.isPlaying && selectedTab == NavTab.NOW_PLAYING
+                val activity = androidx.compose.ui.platform.LocalContext.current as? ComponentActivity
+                DisposableEffect(keepAwake) {
+                    if (keepAwake) {
+                        activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    } else {
+                        activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    }
+                    onDispose {
+                        activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    }
+                }
+
                 if (playbackState.currentTrack != null && selectedTab != NavTab.NOW_PLAYING && route != DetailRoute.ProfileSwitch) {
                     MiniPlayerBar(
                         playbackState = playbackState,
@@ -423,6 +444,7 @@ private fun AmpTvRoot(
                             selectedTab = NavTab.NOW_PLAYING
                         },
                         onTogglePlayPause = { playbackController.togglePlayPause() },
+                        onSkipNext = { playbackController.skipNext() },
                         modifier = Modifier.align(Alignment.BottomCenter),
                     )
                 }

@@ -83,7 +83,7 @@ fun AmpNavRail(
     ) {
         Icon(
             imageVector = Icons.Rounded.GraphicEq,
-            contentDescription = "AmpTV",
+            contentDescription = "PleksAmp",
             tint = AmpColors.Amber,
             modifier = Modifier.size(30.dp),
         )

@@ -1,5 +1,6 @@
 package com.amptv.plex.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -7,6 +8,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CleaningServices
@@ -14,8 +16,10 @@ import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Logout
 import androidx.compose.material.icons.rounded.People
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -24,7 +28,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.amptv.plex.AmpTvApplication
 import com.amptv.plex.data.local.AmpSession
 import com.amptv.plex.data.repository.PlexRepository
 import com.amptv.plex.ui.components.AmpPillButton
@@ -39,13 +46,15 @@ fun SettingsScreen(
     onSignedOut: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    val app = LocalContext.current.applicationContext as? AmpTvApplication
     var statusMessage by remember { mutableStateOf<String?>(null) }
+    var lastCrash by remember { mutableStateOf(app?.readLastCrashSummary()) }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 36.dp, vertical = 32.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
+            .padding(horizontal = 36.dp, vertical = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         Text(
             text = "Settings",
@@ -71,9 +80,9 @@ fun SettingsScreen(
             )
         }
 
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(2.dp))
 
-        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             AmpPillButton(
                 label = "Loudness Leveling: ${if (session.loudnessLevelingEnabled) "ON" else "OFF"}",
                 icon = Icons.Rounded.Equalizer,
@@ -88,7 +97,7 @@ fun SettingsScreen(
             )
         }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             AmpPillButton(
                 label = "Visualizer: ${session.visualizerMode.label}",
                 icon = Icons.Rounded.GraphicEq,
@@ -103,14 +112,32 @@ fun SettingsScreen(
             )
         }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             AmpPillButton(
                 label = "Switch Plex Home User",
                 icon = Icons.Rounded.People,
                 onClick = onOpenProfileSwitch,
             )
             AmpPillButton(
-                label = "Clear Local Cache",
+                label = "Reconnect Server",
+                icon = Icons.Rounded.Refresh,
+                onClick = {
+                    scope.launch {
+                        statusMessage = "Probing Plex server connections…"
+                        val servers = runCatching { repository.discoverServers() }.getOrDefault(emptyList())
+                        val match = servers.firstOrNull { it.resource.clientIdentifier == session.machineIdentifier }
+                            ?: servers.firstOrNull()
+                        if (match != null) {
+                            runCatching { repository.selectServer(match) }
+                            statusMessage = "Reconnected to ${match.resource.name} (${if (match.bestConnection.local) "Direct LAN" else "Remote"})."
+                        } else {
+                            statusMessage = "Could not reach Plex server right now."
+                        }
+                    }
+                },
+            )
+            AmpPillButton(
+                label = "Clear Cache",
                 icon = Icons.Rounded.CleaningServices,
                 onClick = {
                     scope.launch {
@@ -137,6 +164,29 @@ fun SettingsScreen(
                 style = MaterialTheme.typography.titleMedium,
                 color = AmpColors.AmberSoft,
             )
+        }
+
+        if (!lastCrash.isNullOrBlank()) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = Color(0x33FF5252),
+                border = BorderStroke(1.dp, Color(0x88FF5252)),
+            ) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Last Recorded Error: $lastCrash",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = AmpColors.TextPrimary,
+                    )
+                    AmpPillButton(
+                        label = "Dismiss Log",
+                        onClick = {
+                            app?.clearCrashLog()
+                            lastCrash = null
+                        },
+                    )
+                }
+            }
         }
     }
 }

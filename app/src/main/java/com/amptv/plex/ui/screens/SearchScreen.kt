@@ -151,7 +151,7 @@ fun SearchScreen(
                             AmpMediaCard(
                                 title = item.title,
                                 subtitle = item.grandparentTitle ?: item.parentTitle ?: "",
-                                imageUrl = repository.buildThumbUrl(item.bestThumb, 340),
+                                imageUrl = repository.buildThumbUrl(item.bestThumb, 220),
                                 circularImage = item.type == "artist",
                                 onClick = { onOpenItem(item) },
                             )

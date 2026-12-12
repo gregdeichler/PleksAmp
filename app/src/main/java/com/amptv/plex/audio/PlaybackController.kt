@@ -504,13 +504,32 @@ class PlaybackController(
                     val pos = ctrl.currentPosition.coerceAtLeast(0L)
                     val dur = ctrl.duration.coerceAtLeast(0L)
                     _state.update { it.copy(positionMs = pos, durationMs = dur.coerceAtLeast(it.durationMs)) }
+
+                    // Smooth Sweet Fades volume ramp on track transitions when Sleep Timer isn't active
+                    if (_state.value.sleepTimerRemainingSec == null && dur > 10_000L && ctrl.hasNextMediaItem()) {
+                        val sweetFades = runCatching { repository.sessionFlow.first().sweetFadesEnabled }.getOrDefault(false)
+                        if (sweetFades) {
+                            val remainingMs = dur - pos
+                            val targetVol = when {
+                                remainingMs in 1L..2_500L -> (remainingMs / 2_500f).coerceIn(0.15f, 1f)
+                                pos in 0L..1_200L -> (pos / 1_200f).coerceIn(0.25f, 1f)
+                                else -> 1f
+                            }
+                            if (kotlin.math.abs(ctrl.volume - targetVol) > 0.03f) {
+                                ctrl.volume = targetVol
+                            }
+                        } else if (ctrl.volume < 0.99f) {
+                            ctrl.volume = 1f
+                        }
+                    }
+
                     val now = System.currentTimeMillis()
                     if (now - lastTimelineReportMs > 15_000L) {
                         lastTimelineReportMs = now
                         reportTimelineNow("playing")
                     }
                 }
-                delay(500L)
+                delay(350L)
             }
         }
     }

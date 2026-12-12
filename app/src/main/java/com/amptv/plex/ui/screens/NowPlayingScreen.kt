@@ -63,6 +63,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -359,24 +364,63 @@ fun NowPlayingScreen(
                         else -> Unit
                     }
 
-                    LinearProgressIndicator(
-                        progress = { progress },
-                        color = accent,
-                        trackColor = Color(0x33FFFFFF),
-                        modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(99.dp)),
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                    var seekFocused by remember { mutableStateOf(false) }
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onFocusChanged { seekFocused = it.isFocused }
+                            .onPreviewKeyEvent { ev ->
+                                if (ev.type == KeyEventType.KeyDown) {
+                                    when (ev.key) {
+                                        Key.DirectionLeft -> {
+                                            lastInteractionTick++
+                                            controller.seekBy(-10_000L)
+                                            true
+                                        }
+                                        Key.DirectionRight -> {
+                                            lastInteractionTick++
+                                            controller.seekBy(10_000L)
+                                            true
+                                        }
+                                        else -> false
+                                    }
+                                } else false
+                            }
+                            .clickable { lastInteractionTick++; controller.togglePlayPause() }
+                            .focusable(),
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (seekFocused) Color(0x28FFFFFF) else Color.Transparent,
+                        border = if (seekFocused) BorderStroke(1.dp, accent) else null,
                     ) {
-                        Text(formatDurationMs(playbackState.positionMs), style = MaterialTheme.typography.bodyMedium, color = AmpColors.TextSecondary)
-                        Text(formatDurationMs(playbackState.durationMs), style = MaterialTheme.typography.bodyMedium, color = AmpColors.TextSecondary)
+                        Column(Modifier.padding(horizontal = if (seekFocused) 8.dp else 0.dp, vertical = 4.dp)) {
+                            LinearProgressIndicator(
+                                progress = { progress },
+                                color = if (seekFocused) Color.White else accent,
+                                trackColor = Color(0x33FFFFFF),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(if (seekFocused) 8.dp else 6.dp)
+                                    .clip(RoundedCornerShape(99.dp)),
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(formatDurationMs(playbackState.positionMs), style = MaterialTheme.typography.bodyMedium, color = if (seekFocused) Color.White else AmpColors.TextSecondary)
+                                if (seekFocused) {
+                                    Text("◀ -10s   •   +10s ▶", style = MaterialTheme.typography.labelMedium, color = accent)
+                                }
+                                Text(formatDurationMs(playbackState.durationMs), style = MaterialTheme.typography.bodyMedium, color = if (seekFocused) Color.White else AmpColors.TextSecondary)
+                            }
+                        }
                     }
 
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(8.dp))
 
+                    val nextTrack = playbackState.queue.getOrNull(playbackState.currentIndex + 1)
                     Row(
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
@@ -413,6 +457,22 @@ fun NowPlayingScreen(
                             accent = accent,
                             onClick = { lastInteractionTick++; controller.cycleRepeatMode() },
                         )
+                        if (nextTrack != null && sidePanel == SidePanel.NONE) {
+                            Column(modifier = Modifier.weight(1f).padding(start = 10.dp)) {
+                                Text(
+                                    text = "NEXT UP",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = accent.copy(alpha = 0.85f),
+                                )
+                                Text(
+                                    text = nextTrack.title,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = AmpColors.TextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
                     }
 
                     Spacer(Modifier.height(12.dp))
