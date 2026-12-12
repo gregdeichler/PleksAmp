@@ -162,7 +162,15 @@ class ReplayGainAudioProcessor : BaseAudioProcessor() {
         smoothLeftVu = if (leftRms > smoothLeftVu) smoothLeftVu * 0.35f + leftRms * 0.65f else smoothLeftVu * 0.80f + leftRms * 0.20f
         smoothRightVu = if (rightRms > smoothRightVu) smoothRightVu * 0.35f + rightRms * 0.65f else smoothRightVu * 0.80f + rightRms * 0.20f
 
-        AudioSpectrumBus.publish(smoothBands, peakBands, smoothLeftVu, smoothRightVu)
+        AudioSpectrumBus.publish(
+            AudioVisualFrame(
+                bands = smoothBands.copyOf(),
+                peaks = peakBands.copyOf(),
+                leftVu = smoothLeftVu,
+                rightVu = smoothRightVu,
+                energy = (smoothLeftVu + smoothRightVu) * 0.5f,
+            )
+        )
         outputBuffer.flip()
     }
 
