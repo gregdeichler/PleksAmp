@@ -142,7 +142,8 @@ fun LibraryScreen(
             items = page.items
             totalSize = page.totalSize
         }.onFailure { err ->
-            errorMessage = err.message ?: "Unable to load ${filter.label}"
+            val detail = err.message?.take(140) ?: "Unknown error"
+            errorMessage = "${err::class.simpleName}: $detail"
         }
         loading = false
     }
@@ -243,7 +244,16 @@ fun LibraryScreen(
             }
         }
 
-        Spacer(Modifier.height(18.dp))
+        if (errorMessage != null && items.isNotEmpty()) {
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = "Refresh failed ($errorMessage) — showing cached items",
+                style = MaterialTheme.typography.bodyMedium,
+                color = AmpColors.Amber,
+            )
+        }
+
+        Spacer(Modifier.height(16.dp))
 
         when {
             loading && items.isEmpty() -> {

@@ -46,8 +46,9 @@ class AmpTvApplication : Application() {
         }
         apiOkHttpClient = OkHttpClient.Builder()
             .dispatcher(apiDispatcher)
-            .connectTimeout(8, TimeUnit.SECONDS)
-            .readTimeout(15, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
             .build()
 
         // Separate, capped dispatcher for Coil image transcodes so modest TV boxes & Plex servers stay snappy

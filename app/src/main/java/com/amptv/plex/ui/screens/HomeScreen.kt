@@ -126,7 +126,7 @@ fun HomeScreen(
                     color = AmpColors.TextPrimary,
                 )
                 Text(
-                    text = "${session.musicSectionTitle ?: "Music"} • ${session.serverName ?: "Plex"} • ${if (session.isLocalConnection) "Direct LAN" else "Remote"}",
+                    text = "${session.musicSectionTitle ?: "Music"} • ${session.serverName ?: "Plex"} • ${if (session.isLocalConnection) "Direct LAN" else "Remote"} • v1.3.0",
                     style = MaterialTheme.typography.bodyLarge,
                     color = AmpColors.TextSecondary,
                 )

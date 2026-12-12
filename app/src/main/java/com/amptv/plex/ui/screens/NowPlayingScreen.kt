@@ -158,7 +158,7 @@ fun NowPlayingScreen(
                     ambientMode = false
                     lastInteractionTick++
                 }
-                .padding(horizontal = 42.dp, vertical = 20.dp),
+                .padding(horizontal = 40.dp, vertical = 14.dp),
         ) {
             if (track == null) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -241,22 +241,27 @@ fun NowPlayingScreen(
                 return@Box
             }
 
+            val compactForVu = visualizerMode == VisualizerMode.VU_METERS
             val artSize = when {
-                sidePanel != SidePanel.NONE -> 172.dp
-                visualizerMode == VisualizerMode.VU_METERS -> 182.dp
-                visualizerMode == VisualizerMode.SPECTRUM || visualizerMode == VisualizerMode.WAVEFORM -> 200.dp
-                else -> 220.dp
+                sidePanel != SidePanel.NONE -> 152.dp
+                compactForVu -> 144.dp
+                visualizerMode == VisualizerMode.SPECTRUM || visualizerMode == VisualizerMode.WAVEFORM -> 184.dp
+                else -> 212.dp
             }
 
             Row(
                 modifier = Modifier.fillMaxSize(),
-                horizontalArrangement = Arrangement.spacedBy(34.dp),
+                horizontalArrangement = Arrangement.spacedBy(32.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(
-                    modifier = Modifier.weight(1.2f),
-                    verticalArrangement = Arrangement.Center,
+                    modifier = Modifier.weight(1.2f).fillMaxHeight(),
                 ) {
+                    // Flexible top section so bottom seek/transport/pill controls can NEVER be squished
+                    Column(
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        verticalArrangement = Arrangement.Center,
+                    ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(24.dp),
@@ -311,9 +316,9 @@ fun NowPlayingScreen(
 
                             Text(
                                 text = track.title,
-                                style = MaterialTheme.typography.headlineLarge,
+                                style = if (compactForVu) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.headlineLarge,
                                 color = AmpColors.TextPrimary,
-                                maxLines = 2,
+                                maxLines = if (compactForVu) 1 else 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Spacer(Modifier.height(3.dp))
@@ -345,29 +350,29 @@ fun NowPlayingScreen(
                         }
                     }
 
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(10.dp))
 
                     when (visualizerMode) {
                         VisualizerMode.VU_METERS -> {
                             DualVuMeters(
                                 isPlaying = playbackState.isPlaying,
                                 accentColor = accent,
-                                meterHeight = 68.dp,
+                                meterHeight = 58.dp,
                             )
-                            Spacer(Modifier.height(10.dp))
                         }
                         VisualizerMode.SPECTRUM, VisualizerMode.WAVEFORM -> {
                             AudioVisualizer(
                                 mode = visualizerMode,
                                 isPlaying = playbackState.isPlaying,
                                 accentColor = accent,
-                                modifier = Modifier.fillMaxWidth().height(48.dp),
+                                modifier = Modifier.fillMaxWidth().height(46.dp),
                             )
-                            Spacer(Modifier.height(10.dp))
                         }
                         else -> Unit
                     }
+                    }
 
+                    Spacer(Modifier.height(6.dp))
                     var seekFocused by remember { mutableStateOf(false) }
                     Surface(
                         modifier = Modifier
@@ -479,7 +484,7 @@ fun NowPlayingScreen(
                         }
                     }
 
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(8.dp))
 
                     val sleepLabel = playbackState.sleepTimerRemainingSec?.let {
                         val m = (it + 59) / 60
@@ -487,7 +492,7 @@ fun NowPlayingScreen(
                     } ?: "Sleep"
 
                     LazyRow(
-                        modifier = Modifier.fillMaxWidth().height(46.dp),
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         contentPadding = PaddingValues(end = 16.dp),
@@ -686,7 +691,7 @@ private fun TransportCircleButton(
     active: Boolean = false,
 ) {
     var focused by remember { mutableStateOf(false) }
-    val size = if (primary) 64.dp else 48.dp
+    val size = if (primary) 56.dp else 44.dp
     val bg = when {
         focused -> Color.White
         primary -> accent

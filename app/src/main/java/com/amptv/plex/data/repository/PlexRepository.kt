@@ -1,5 +1,6 @@
 package com.amptv.plex.data.repository
 
+import android.util.Log
 import com.amptv.plex.data.local.AmpDatabase
 import com.amptv.plex.data.local.AmpSession
 import com.amptv.plex.data.local.AuthStore
@@ -357,14 +358,19 @@ class PlexRepository(
         sort: String = "addedAt:desc",
         start: Int = 0,
         size: Int = 120,
-    ): PagedMediaResult {
+    ): PagedMediaResult = withContext(Dispatchers.IO) {
         val api = requireServerApi()
-        val container = api.getLibraryItems(sectionId, type = 9, sort = sort, start = start, size = size).mediaContainer
-        val albums = container.metadata
-        if (sort == "addedAt:desc" && start == 0 && albums.isNotEmpty()) {
-            cacheBucket("albums_recent", albums)
+        val container = try {
+            api.getLibraryItems(sectionId, type = 9, sort = sort, start = start, size = size).mediaContainer
+        } catch (e: Exception) {
+            Log.e("PleksAmp", "getAlbumsPaged failed (section=$sectionId, sort=$sort, start=$start): ${e.message}", e)
+            throw e
         }
-        return PagedMediaResult(
+        val albums = container.allItems
+        if (sort == "addedAt:desc" && start == 0 && albums.isNotEmpty()) {
+            runCatching { cacheBucket("albums_recent", albums) }
+        }
+        PagedMediaResult(
             items = albums,
             totalSize = container.totalSize ?: (start + albums.size),
         )
@@ -383,12 +389,18 @@ class PlexRepository(
         sort: String = "titleSort:asc",
         start: Int = 0,
         size: Int = 120,
-    ): PagedMediaResult {
+    ): PagedMediaResult = withContext(Dispatchers.IO) {
         val api = requireServerApi()
-        val container = api.getLibraryItems(sectionId, type = 8, sort = sort, start = start, size = size).mediaContainer
-        return PagedMediaResult(
-            items = container.metadata,
-            totalSize = container.totalSize ?: (start + container.metadata.size),
+        val container = try {
+            api.getLibraryItems(sectionId, type = 8, sort = sort, start = start, size = size).mediaContainer
+        } catch (e: Exception) {
+            Log.e("PleksAmp", "getArtistsPaged failed (section=$sectionId, sort=$sort, start=$start): ${e.message}", e)
+            throw e
+        }
+        val artists = container.allItems
+        PagedMediaResult(
+            items = artists,
+            totalSize = container.totalSize ?: (start + artists.size),
         )
     }
 
