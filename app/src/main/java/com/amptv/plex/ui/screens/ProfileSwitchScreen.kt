@@ -15,7 +15,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Backspace
+import androidx.compose.material.icons.automirrored.rounded.Backspace
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material3.CircularProgressIndicator
@@ -148,7 +148,7 @@ fun ProfileSwitchScreen(
                         if (rowDigits.size == 1) {
                             AmpPillButton(
                                 label = "Clear",
-                                icon = Icons.Rounded.Backspace,
+                                icon = Icons.AutoMirrored.Rounded.Backspace,
                                 onClick = { pinDigits = pinDigits.dropLast(1) },
                             )
                         }

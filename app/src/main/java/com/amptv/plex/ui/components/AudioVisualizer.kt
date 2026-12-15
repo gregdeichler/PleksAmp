@@ -29,12 +29,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -43,16 +45,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import com.amptv.plex.audio.AudioSpectrumBus
-import com.amptv.plex.audio.AudioVisualFrame
 import com.amptv.plex.audio.DynamicPalette
 import com.amptv.plex.data.local.VisualizerMode
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -70,57 +71,63 @@ fun CinemaMeshBackdrop(
         label = "meshPhase",
     )
 
-    Canvas(modifier = modifier) {
-        drawRect(
-            brush = Brush.linearGradient(
-                colors = listOf(palette.secondary, Color(0xFF07080C), Color(0xFF040507)),
+    Box(
+        modifier = modifier.drawWithCache {
+            val maxDim = size.maxDimension.coerceAtLeast(1f)
+            val baseBrush = Brush.linearGradient(
+                colors = listOf(palette.secondary, Color(0xFF06070B), Color(0xFF030407)),
                 start = Offset.Zero,
                 end = Offset(size.width, size.height),
             )
-        )
+            val orb1Radius = maxDim * 0.62f
+            val orb1Brush = Brush.radialGradient(
+                colors = listOf(palette.primary.copy(alpha = 0.78f), Color.Transparent),
+                center = Offset.Zero,
+                radius = orb1Radius,
+            )
+            val orb2Radius = maxDim * 0.56f
+            val orb2Brush = Brush.radialGradient(
+                colors = listOf(palette.glow.copy(alpha = 0.54f), Color.Transparent),
+                center = Offset.Zero,
+                radius = orb2Radius,
+            )
+            val orb3Radius = maxDim * 0.44f
+            val orb3Brush = Brush.radialGradient(
+                colors = listOf(palette.accent.copy(alpha = 0.24f), Color.Transparent),
+                center = Offset.Zero,
+                radius = orb3Radius,
+            )
+            val vignetteBrush = Brush.radialGradient(
+                colors = listOf(Color.Transparent, Color(0x88030407)),
+                center = Offset(size.width * 0.5f, size.height * 0.5f),
+                radius = maxDim * 0.78f,
+            )
 
-        val orb1 = Offset(
-            x = size.width * (0.26f + 0.08f * cos(phase)),
-            y = size.height * (0.30f + 0.10f * sin(phase)),
-        )
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(palette.primary.copy(alpha = 0.72f), Color.Transparent),
-                center = orb1,
-                radius = size.maxDimension * 0.58f,
-            ),
-            radius = size.maxDimension * 0.58f,
-            center = orb1,
-        )
+            onDrawBehind {
+                drawRect(brush = baseBrush)
 
-        val orb2 = Offset(
-            x = size.width * (0.76f + 0.09f * sin(phase * 0.8f)),
-            y = size.height * (0.68f + 0.08f * cos(phase * 0.8f)),
-        )
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(palette.glow.copy(alpha = 0.52f), Color.Transparent),
-                center = orb2,
-                radius = size.maxDimension * 0.52f,
-            ),
-            radius = size.maxDimension * 0.52f,
-            center = orb2,
-        )
+                val p1x = size.width * (0.26f + 0.08f * cos(phase))
+                val p1y = size.height * (0.30f + 0.10f * sin(phase))
+                withTransform({ translate(left = p1x, top = p1y) }) {
+                    drawCircle(brush = orb1Brush, radius = orb1Radius, center = Offset.Zero)
+                }
 
-        val orb3 = Offset(
-            x = size.width * (0.52f + 0.06f * cos(phase * 1.2f)),
-            y = size.height * (0.18f + 0.06f * sin(phase * 1.2f)),
-        )
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(palette.accent.copy(alpha = 0.22f), Color.Transparent),
-                center = orb3,
-                radius = size.maxDimension * 0.42f,
-            ),
-            radius = size.maxDimension * 0.42f,
-            center = orb3,
-        )
-    }
+                val p2x = size.width * (0.76f + 0.09f * sin(phase * 0.8f))
+                val p2y = size.height * (0.68f + 0.08f * cos(phase * 0.8f))
+                withTransform({ translate(left = p2x, top = p2y) }) {
+                    drawCircle(brush = orb2Brush, radius = orb2Radius, center = Offset.Zero)
+                }
+
+                val p3x = size.width * (0.52f + 0.06f * cos(phase * 1.2f))
+                val p3y = size.height * (0.18f + 0.06f * sin(phase * 1.2f))
+                withTransform({ translate(left = p3x, top = p3y) }) {
+                    drawCircle(brush = orb3Brush, radius = orb3Radius, center = Offset.Zero)
+                }
+
+                drawRect(brush = vignetteBrush)
+            }
+        }
+    )
 }
 
 @Composable
@@ -129,133 +136,207 @@ fun VinylTurntableView(
     title: String,
     isPlaying: Boolean,
     accentColor: Color,
-    size: Dp = 220.dp,
+    size: Dp = 200.dp,
     modifier: Modifier = Modifier,
 ) {
     var rotationDeg by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(isPlaying) {
-        while (isActive && isPlaying) {
-            rotationDeg = (rotationDeg + 2.2f) % 360f
-            delay(16L)
+    // Authentic 33 1/3 RPM platter angular speed (~42 deg/s) with smooth inertia spin-up/down
+    val angularVelocity by animateFloatAsState(
+        targetValue = if (isPlaying) 42f else 0f,
+        animationSpec = tween(700),
+        label = "platterSpeed",
+    )
+    LaunchedEffect(angularVelocity > 0.1f) {
+        if (angularVelocity <= 0.1f) return@LaunchedEffect
+        var lastNanos = withFrameNanos { it }
+        while (angularVelocity > 0.1f) {
+            val now = withFrameNanos { it }
+            val dtSec = ((now - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
+            lastNanos = now
+            rotationDeg = (rotationDeg + angularVelocity * dtSec) % 360f
         }
     }
 
-    val slideFraction by animateFloatAsState(
-        targetValue = if (isPlaying) 1f else 0.35f,
-        animationSpec = tween(700),
-        label = "vinylSlide",
-    )
-    val tonearmAngle by animateFloatAsState(
-        targetValue = if (isPlaying) 24f else 4f,
-        animationSpec = tween(550),
-        label = "tonearmAngle",
-    )
+    val platterSize = size * 1.12f
 
     Box(
-        modifier = modifier
-            .width(size + (size * 0.44f))
-            .height(size),
-        contentAlignment = Alignment.CenterStart,
+        modifier = modifier.size(platterSize),
+        contentAlignment = Alignment.Center,
     ) {
+        // 1. Recessed ambient plinth shadow & brushed dark-titanium platter bezel
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val cx = this.size.width / 2f
+            val cy = this.size.height / 2f
+            val center = Offset(cx, cy)
+            val r = this.size.minDimension / 2f
+
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(Color(0xBB000000), Color(0x55000000), Color.Transparent),
+                    center = Offset(cx, cy + r * 0.04f),
+                    radius = r * 1.03f,
+                ),
+                radius = r * 1.03f,
+                center = Offset(cx, cy + r * 0.04f),
+            )
+            // Outer turntable platter bezel lip
+            drawCircle(
+                brush = Brush.linearGradient(
+                    colors = listOf(Color(0xFF2B313E), Color(0xFF13161E), Color(0xFF202530)),
+                    start = Offset.Zero,
+                    end = Offset(this.size.width, this.size.height),
+                ),
+                radius = r * 0.99f,
+                center = center,
+            )
+            drawCircle(
+                color = Color(0x28FFFFFF),
+                radius = r * 0.985f,
+                center = center,
+                style = Stroke(width = 1.2f),
+            )
+        }
+
+        // 2. Rotating 12-inch audiophile LP with 44 micro-grooves, track bands, dead-wax, label & spindle
         Box(
             modifier = Modifier
-                .offset(x = size * (0.36f * slideFraction))
-                .size(size * 0.94f)
-                .rotate(rotationDeg),
-            contentAlignment = Alignment.Center,
-        ) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val r = this.size.minDimension / 2f
-                val center = Offset(r, r)
-
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(Color(0xFF1F2127), Color(0xFF0A0B0E), Color(0xFF191B20), Color(0xFF08090C)),
+                .size(platterSize * 0.955f)
+                .graphicsLayer { rotationZ = rotationDeg }
+                .drawWithCache {
+                    val r = this.size.minDimension / 2f
+                    val center = Offset(r, r)
+                    val vinylBrush = Brush.radialGradient(
+                        0.0f to Color(0xFF0A0B0F),
+                        0.45f to Color(0xFF08090D),
+                        0.52f to Color(0xFF151720),
+                        0.76f to Color(0xFF090A0F),
+                        0.93f to Color(0xFF13161E),
+                        1.0f to Color(0xFF050609),
                         center = center,
                         radius = r,
-                    ),
-                    radius = r,
-                    center = center,
-                )
-
-                for (g in 4..13) {
-                    val grooveR = r * (0.42f + g * 0.042f)
-                    drawCircle(
-                        color = Color(0x26FFFFFF),
-                        radius = grooveR,
+                    )
+                    val deadWaxBrush = Brush.radialGradient(
+                        0.44f to Color(0xFF07080C),
+                        0.50f to Color(0xFF12141B),
+                        0.53f to Color.Transparent,
                         center = center,
-                        style = Stroke(width = 1.2f),
+                        radius = r,
                     )
-                }
-
-                drawArc(
-                    color = accentColor.copy(alpha = 0.16f),
-                    startAngle = -35f,
-                    sweepAngle = 55f,
-                    useCenter = false,
-                    style = Stroke(width = r * 0.32f),
-                    topLeft = Offset(center.x - r * 0.68f, center.y - r * 0.68f),
-                    size = Size(r * 1.36f, r * 1.36f),
-                )
-            }
-
-            Surface(
-                modifier = Modifier.size(size * 0.34f),
-                shape = CircleShape,
-                border = BorderStroke(2.dp, accentColor.copy(alpha = 0.85f)),
+                    onDrawBehind {
+                        drawCircle(brush = vinylBrush, radius = r, center = center)
+                        // Subtle darker dead-wax run-out groove near label
+                        drawCircle(brush = deadWaxBrush, radius = r * 0.53f, center = center)
+                        drawCircle(
+                            color = Color(0x16FFFFFF),
+                            radius = r * 0.495f,
+                            center = center,
+                            style = Stroke(width = 0.8f),
+                        )
+                        // 44 fine micro-grooves with realistic track-separator silent bands
+                        for (g in 0 until 44) {
+                            if (g in 13..14 || g in 26..27 || g in 37..38) continue
+                            val grooveR = r * (0.525f + (g / 43f) * 0.435f)
+                            val alpha = when {
+                                g % 5 == 0 -> 0.11f
+                                g % 2 == 0 -> 0.06f
+                                else -> 0.035f
+                            }
+                            drawCircle(
+                                color = Color.White.copy(alpha = alpha),
+                                radius = grooveR,
+                                center = center,
+                                style = Stroke(width = if (g % 5 == 0) 0.85f else 0.65f),
+                            )
+                        }
+                        // Outer pressed vinyl bevel
+                        drawCircle(
+                            color = Color(0x28FFFFFF),
+                            radius = r - 0.8f,
+                            center = center,
+                            style = Stroke(width = 1.4f),
+                        )
+                    }
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            // Circular center LP label with album art + inner press ring + 3D brushed-steel spindle
+            Box(
+                modifier = Modifier
+                    .size(platterSize * 0.46f)
+                    .clip(CircleShape),
+                contentAlignment = Alignment.Center,
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    AsyncImage(
-                        model = artworkUrl,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
+                AsyncImage(
+                    model = artworkUrl,
+                    contentDescription = title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val lr = this.size.minDimension / 2f
+                    val lc = Offset(lr, lr)
+                    // Pressed label edge & subtle inner die ring
+                    drawCircle(
+                        color = accentColor.copy(alpha = 0.65f),
+                        radius = lr - 1f,
+                        center = lc,
+                        style = Stroke(width = 2.2f),
                     )
-                    Surface(
-                        modifier = Modifier.size(12.dp),
-                        shape = CircleShape,
-                        color = Color(0xFF0B0C10),
-                        border = BorderStroke(1.dp, Color(0x88FFFFFF)),
-                    ) {}
+                    drawCircle(
+                        color = Color(0x38000000),
+                        radius = lr * 0.44f,
+                        center = lc,
+                        style = Stroke(width = 1.4f),
+                    )
+                    drawCircle(
+                        color = Color(0x33FFFFFF),
+                        radius = lr * 0.43f,
+                        center = lc,
+                        style = Stroke(width = 0.9f),
+                    )
+                    // 3D brushed-steel center spindle
+                    val spindleHoleR = (lr * 0.13f).coerceAtLeast(8f)
+                    val spindlePinR = (lr * 0.085f).coerceAtLeast(5.5f)
+                    drawCircle(color = Color(0xFF0A0B0E), radius = spindleHoleR, center = lc)
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(Color(0xFFF3F6FC), Color(0xFFA0AAB8), Color(0xFF474E5C)),
+                            center = Offset(lc.x - spindlePinR * 0.25f, lc.y - spindlePinR * 0.25f),
+                            radius = spindlePinR * 1.1f,
+                        ),
+                        radius = spindlePinR,
+                        center = lc,
+                    )
+                    drawCircle(
+                        color = Color(0xCCFFFFFF),
+                        radius = spindlePinR * 0.28f,
+                        center = Offset(lc.x - spindlePinR * 0.28f, lc.y - spindlePinR * 0.28f),
+                    )
                 }
             }
         }
 
-        Canvas(
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .size(size * 0.56f)
-                .offset(x = 6.dp, y = (-6).dp),
-        ) {
-            val pivot = Offset(this.size.width * 0.78f, this.size.height * 0.18f)
-            val rad = Math.toRadians((115.0 + tonearmAngle))
-            val armLen = this.size.minDimension * 0.76f
-            val tip = Offset(
-                x = pivot.x + (cos(rad) * armLen).toFloat(),
-                y = pivot.y + (sin(rad) * armLen).toFloat(),
-            )
-            drawCircle(color = Color(0xFFCFD6E4), radius = 11f, center = pivot)
-            drawLine(
-                color = Color(0xFFE2E8F0),
-                start = pivot,
-                end = tip,
-                strokeWidth = 5f,
-                cap = StrokeCap.Round,
-            )
-            drawCircle(color = accentColor, radius = 6f, center = tip)
-        }
-
-        Surface(
-            modifier = Modifier.size(size),
-            shape = RoundedCornerShape(18.dp),
-            shadowElevation = 28.dp,
-            border = BorderStroke(1.dp, Color(0x44FFFFFF)),
-        ) {
-            AsyncImage(
-                model = artworkUrl,
-                contentDescription = title,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
+        // 3. Stationary studio anisotropic light reflections across the spinning grooves
+        Canvas(modifier = Modifier.size(platterSize * 0.955f)) {
+            val r = this.size.minDimension / 2f
+            val center = Offset(r, r)
+            val grooveMidR = r * 0.72f
+            drawCircle(
+                brush = Brush.sweepGradient(
+                    0.00f to Color.Transparent,
+                    0.07f to Color(0x16FFFFFF),
+                    0.13f to accentColor.copy(alpha = 0.10f),
+                    0.20f to Color.Transparent,
+                    0.50f to Color.Transparent,
+                    0.57f to Color(0x12FFFFFF),
+                    0.63f to accentColor.copy(alpha = 0.07f),
+                    0.70f to Color.Transparent,
+                    1.00f to Color.Transparent,
+                    center = center,
+                ),
+                radius = grooveMidR,
+                center = center,
+                style = Stroke(width = r * 0.46f),
             )
         }
     }
@@ -265,33 +346,46 @@ fun VinylTurntableView(
 fun DualVuMeters(
     isPlaying: Boolean,
     accentColor: Color,
-    meterHeight: Dp = 70.dp,
+    meterHeight: Dp = 78.dp,
     modifier: Modifier = Modifier,
 ) {
-    var frame by remember { mutableStateOf(AudioVisualFrame()) }
+    var frameTick by remember { mutableLongStateOf(0L) }
 
     LaunchedEffect(isPlaying) {
-        while (isActive) {
-            frame = if (isPlaying) AudioSpectrumBus.read() else AudioVisualFrame()
-            delay(33L)
+        if (!isPlaying) {
+            frameTick = 0L
+            return@LaunchedEffect
+        }
+        while (true) {
+            withFrameNanos {
+                frameTick++
+            }
         }
     }
 
     Row(
         modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         SingleVuMeter(
             channelLabel = "LEFT CH",
-            level = frame.leftVu,
+            isLeft = true,
+            isPlaying = isPlaying,
+            frameTick = frameTick,
             accentColor = accentColor,
-            modifier = Modifier.weight(1f).height(meterHeight),
+            modifier = Modifier
+                .weight(1f)
+                .height(meterHeight),
         )
         SingleVuMeter(
             channelLabel = "RIGHT CH",
-            level = frame.rightVu,
+            isLeft = false,
+            isPlaying = isPlaying,
+            frameTick = frameTick,
             accentColor = accentColor,
-            modifier = Modifier.weight(1f).height(meterHeight),
+            modifier = Modifier
+                .weight(1f)
+                .height(meterHeight),
         )
     }
 }
@@ -299,29 +393,39 @@ fun DualVuMeters(
 @Composable
 private fun SingleVuMeter(
     channelLabel: String,
-    level: Float,
+    isLeft: Boolean,
+    isPlaying: Boolean,
+    frameTick: Long,
     accentColor: Color,
     modifier: Modifier = Modifier,
 ) {
+    val lampColor = remember(accentColor) { accentColor.copy(alpha = 0.22f) }
+
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(12.dp),
-        color = Color(0xAA0C0D12),
-        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.45f)),
+        color = Color(0xBB0A0C12),
+        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.48f)),
     ) {
-        Box(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 6.dp)) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .padding(horizontal = 10.dp, vertical = 5.dp)
+        ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
+                @Suppress("UNUSED_VARIABLE")
+                val tick = frameTick
+                val frame = if (isPlaying) AudioSpectrumBus.read() else null
+                val level = if (frame != null) (if (isLeft) frame.leftVu else frame.rightVu) else 0f
+                val peakHold = if (frame != null) (if (isLeft) frame.leftPeakHold else frame.rightPeakHold) else 0f
+
                 val pivot = Offset(size.width / 2f, size.height * 1.24f)
                 val arcRadius = size.height * 1.02f
 
                 drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(accentColor.copy(alpha = 0.16f), Color.Transparent),
-                        center = Offset(size.width / 2f, size.height * 0.55f),
-                        radius = size.width * 0.65f,
-                    ),
-                    radius = size.width * 0.65f,
-                    center = Offset(size.width / 2f, size.height * 0.55f),
+                    color = lampColor,
+                    radius = size.width * 0.45f,
+                    center = Offset(size.width / 2f, size.height * 0.62f),
                 )
 
                 drawArc(
@@ -369,6 +473,21 @@ private fun SingleVuMeter(
                     strokeWidth = 3f,
                     cap = StrokeCap.Round,
                 )
+
+                val peakHot = peakHold > 0.84f
+                val ledPos = Offset(size.width - 10f, 10f)
+                if (peakHot) {
+                    drawCircle(
+                        color = Color(0x66FF4D4F),
+                        radius = 9f,
+                        center = ledPos,
+                    )
+                }
+                drawCircle(
+                    color = if (peakHot) Color(0xFFFF4D4F) else Color(0x33FFFFFF),
+                    radius = 4f,
+                    center = ledPos,
+                )
             }
 
             Column(
@@ -378,7 +497,7 @@ private fun SingleVuMeter(
                 Text(
                     text = "VU  •  $channelLabel",
                     style = MaterialTheme.typography.labelSmall,
-                    color = Color(0xBBFFFFFF),
+                    color = Color(0xC8FFFFFF),
                 )
             }
         }
@@ -394,35 +513,48 @@ fun AudioVisualizer(
 ) {
     if (mode != VisualizerMode.SPECTRUM && mode != VisualizerMode.WAVEFORM) return
 
-    var frame by remember { mutableStateOf(AudioVisualFrame()) }
+    var frameTick by remember { mutableLongStateOf(0L) }
+    val pathTop = remember { Path() }
+    val pathBottom = remember { Path() }
+    val pathFill = remember { Path() }
+    val waveFillBrush = remember(accentColor) {
+        Brush.verticalGradient(
+            colors = listOf(
+                accentColor.copy(alpha = 0.24f),
+                accentColor.copy(alpha = 0.06f),
+                accentColor.copy(alpha = 0.24f),
+            )
+        )
+    }
 
     LaunchedEffect(isPlaying, mode) {
-        while (isActive) {
-            frame = if (isPlaying) {
-                AudioSpectrumBus.read()
-            } else {
-                AudioVisualFrame(
-                    bands = FloatArray(AudioSpectrumBus.BAND_COUNT) { idx -> frame.bands[idx] * 0.82f },
-                    peaks = FloatArray(AudioSpectrumBus.BAND_COUNT) { idx -> frame.peaks[idx] * 0.86f },
-                )
+        if (!isPlaying) {
+            frameTick = 0L
+            return@LaunchedEffect
+        }
+        while (true) {
+            withFrameNanos {
+                frameTick++
             }
-            delay(33L)
         }
     }
 
     Canvas(modifier = modifier) {
-        val count = frame.bands.size
-        if (count == 0) return@Canvas
+        @Suppress("UNUSED_VARIABLE")
+        val tick = frameTick
+        val frame = if (isPlaying) AudioSpectrumBus.read() else null
+        val bands = frame?.bands
+        val peaks = frame?.peaks
+        val count = bands?.size ?: AudioSpectrumBus.BAND_COUNT
 
         when (mode) {
             VisualizerMode.SPECTRUM -> {
-                // Precision 64-column hi-fi LED analyzer (slender segmented bars, no floating lines)
-                val columns = 64
+                val columns = 40
                 val gap = 4.5f
-                val barWidth = ((size.width - gap * (columns - 1)) / columns).coerceIn(2f, 6.5f)
+                val barWidth = ((size.width - gap * (columns - 1)) / columns).coerceIn(2.5f, 8f)
                 val totalUsed = columns * barWidth + (columns - 1) * gap
                 val startX = ((size.width - totalUsed) / 2f).coerceAtLeast(0f)
-                val maxHeight = size.height
+                val maxHeight = size.height * 0.88f
                 val segHeight = 4.5f
                 val segGap = 2.5f
                 val segPitch = segHeight + segGap
@@ -433,18 +565,24 @@ fun AudioVisualizer(
                     val lo = fPos.toInt().coerceIn(0, count - 1)
                     val hi = (lo + 1).coerceIn(0, count - 1)
                     val frac = fPos - lo
-                    val level = (frame.bands[lo] * (1f - frac) + frame.bands[hi] * frac).coerceIn(0.03f, 1f)
+                    val level = if (bands != null) {
+                        (bands[lo] * (1f - frac) + bands[hi] * frac).coerceIn(0.03f, 1f)
+                    } else 0.03f
+                    val peakLevel = if (peaks != null) {
+                        (peaks[lo] * (1f - frac) + peaks[hi] * frac).coerceIn(0.03f, 1f)
+                    } else 0.03f
 
                     val activeSegments = (level * maxSegments).toInt().coerceAtLeast(1)
+                    val peakSegment = (peakLevel * maxSegments).toInt().coerceIn(activeSegments, maxSegments)
                     val x = startX + col * (barWidth + gap)
 
                     for (s in 0 until activeSegments) {
                         val ratio = s.toFloat() / maxSegments.toFloat()
                         val segY = maxHeight - ((s + 1) * segPitch) + segGap
                         val segColor = when {
-                            ratio > 0.82f -> Color(0xFFFFF2CC)
+                            ratio > 0.82f -> Color(0xFFFFF4D2)
                             ratio > 0.55f -> accentColor
-                            else -> accentColor.copy(alpha = 0.42f + ratio * 0.85f)
+                            else -> accentColor.copy(alpha = 0.40f + ratio * 0.85f)
                         }
                         drawRoundRect(
                             color = segColor,
@@ -453,30 +591,68 @@ fun AudioVisualizer(
                             cornerRadius = CornerRadius(1.5f, 1.5f),
                         )
                     }
+
+                    if (isPlaying && peakSegment > activeSegments) {
+                        val capY = maxHeight - (peakSegment * segPitch) + segGap
+                        drawRoundRect(
+                            color = Color.White.copy(alpha = 0.88f),
+                            topLeft = Offset(x, capY),
+                            size = Size(barWidth, 2.5f),
+                            cornerRadius = CornerRadius(1f, 1f),
+                        )
+                    }
+
+                    val reflH = (level * size.height * 0.10f).coerceAtLeast(1.5f)
+                    drawRoundRect(
+                        color = accentColor.copy(alpha = 0.16f),
+                        topLeft = Offset(x, maxHeight + 2f),
+                        size = Size(barWidth, reflH),
+                        cornerRadius = CornerRadius(1.5f, 1.5f),
+                    )
                 }
             }
 
             VisualizerMode.WAVEFORM -> {
                 val midY = size.height / 2f
                 val stepX = size.width / (count - 1).coerceAtLeast(1)
-                val pathTop = Path()
-                val pathBottom = Path()
+                pathTop.reset()
+                pathBottom.reset()
+                pathFill.reset()
+
                 for (i in 0 until count) {
                     val x = i * stepX
-                    val amp = frame.bands[i].coerceIn(0.04f, 1f) * (size.height * 0.46f)
+                    val raw = bands?.get(i) ?: 0.04f
+                    val amp = raw.coerceIn(0.04f, 1f) * (size.height * 0.44f)
                     if (i == 0) {
                         pathTop.moveTo(x, midY - amp)
                         pathBottom.moveTo(x, midY + amp)
+                        pathFill.moveTo(x, midY - amp)
                     } else {
                         val prevX = (i - 1) * stepX
                         val cx = (prevX + x) / 2f
-                        val prevAmp = frame.bands[i - 1].coerceIn(0.04f, 1f) * (size.height * 0.46f)
+                        val prevAmp = (bands?.get(i - 1) ?: 0.04f).coerceIn(0.04f, 1f) * (size.height * 0.44f)
                         pathTop.cubicTo(cx, midY - prevAmp, cx, midY - amp, x, midY - amp)
                         pathBottom.cubicTo(cx, midY + prevAmp, cx, midY + amp, x, midY + amp)
+                        pathFill.cubicTo(cx, midY - prevAmp, cx, midY - amp, x, midY - amp)
                     }
                 }
-                drawPath(pathTop, color = accentColor, style = Stroke(width = 3.5f, cap = StrokeCap.Round))
-                drawPath(pathBottom, color = accentColor.copy(alpha = 0.45f), style = Stroke(width = 2.5f, cap = StrokeCap.Round))
+                for (i in (count - 1) downTo 0) {
+                    val x = i * stepX
+                    val amp = (bands?.get(i) ?: 0.04f).coerceIn(0.04f, 1f) * (size.height * 0.44f)
+                    if (i == count - 1) {
+                        pathFill.lineTo(x, midY + amp)
+                    } else {
+                        val nextX = (i + 1) * stepX
+                        val cx = (nextX + x) / 2f
+                        val nextAmp = (bands?.get(i + 1) ?: 0.04f).coerceIn(0.04f, 1f) * (size.height * 0.44f)
+                        pathFill.cubicTo(cx, midY + nextAmp, cx, midY + amp, x, midY + amp)
+                    }
+                }
+                pathFill.close()
+
+                drawPath(path = pathFill, brush = waveFillBrush)
+                drawPath(pathTop, color = accentColor, style = Stroke(width = 3.2f, cap = StrokeCap.Round))
+                drawPath(pathBottom, color = accentColor.copy(alpha = 0.55f), style = Stroke(width = 2.4f, cap = StrokeCap.Round))
             }
 
             else -> Unit

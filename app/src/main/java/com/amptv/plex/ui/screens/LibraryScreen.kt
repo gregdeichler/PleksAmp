@@ -6,30 +6,24 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.CollectionsBookmark
 import androidx.compose.material.icons.rounded.Folder
-import androidx.compose.material.icons.rounded.Person
-import androidx.compose.material.icons.rounded.QueueMusic
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.SortByAlpha
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -37,146 +31,62 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import com.amptv.plex.data.local.AmpSession
 import com.amptv.plex.data.plex.PlexMetadata
-import com.amptv.plex.data.repository.PagedMediaResult
 import com.amptv.plex.data.repository.PlexRepository
 import com.amptv.plex.ui.components.AmpMediaCard
 import com.amptv.plex.ui.components.AmpPillButton
 import com.amptv.plex.ui.theme.AmpColors
 
 private enum class LibraryFilter(val label: String, val icon: ImageVector) {
-    ALBUMS_RECENT("Recent Albums", Icons.Rounded.Album),
-    ALBUMS_AZ("Albums A–Z", Icons.Rounded.SortByAlpha),
-    ARTISTS("Artists", Icons.Rounded.Person),
+    PLAYLISTS("Playlists", Icons.AutoMirrored.Rounded.QueueMusic),
     FOLDERS("Folders", Icons.Rounded.Folder),
-    PLAYLISTS("Playlists", Icons.Rounded.QueueMusic),
     COLLECTIONS("Collections", Icons.Rounded.CollectionsBookmark),
 }
-
-private data class LetterJump(
-    val label: String,
-    val serverOffset: Int,
-)
-
-private const val PAGE_SIZE = 60
 
 @Composable
 fun LibraryScreen(
     session: AmpSession,
     repository: PlexRepository,
+    accentColor: Color = AmpColors.Amber,
     onOpenItem: (PlexMetadata) -> Unit,
+    onQuickPlayContainer: (PlexMetadata) -> Unit,
 ) {
     val sectionId = session.musicSectionId ?: return
-    var filter by remember { mutableStateOf(LibraryFilter.ALBUMS_RECENT) }
+    var filter by remember { mutableStateOf(LibraryFilter.PLAYLISTS) }
     var items by remember { mutableStateOf<List<PlexMetadata>>(emptyList()) }
-    var totalSize by remember { mutableIntStateOf(0) }
-    var pageBaseOffset by remember { mutableIntStateOf(0) }
     var loading by remember { mutableStateOf(true) }
-    var loadingMore by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var retryTick by remember { mutableIntStateOf(0) }
-    var selectedLetter by remember { mutableStateOf<String?>(null) }
-    var letterJumps by remember { mutableStateOf<List<LetterJump>>(emptyList()) }
 
     val gridState = rememberLazyGridState()
-    val isPagedFilter = filter == LibraryFilter.ALBUMS_RECENT ||
-        filter == LibraryFilter.ALBUMS_AZ ||
-        filter == LibraryFilter.ARTISTS
 
-    // Load full server-side A–Z character index for Albums A–Z and Artists
-    LaunchedEffect(sectionId, filter) {
-        letterJumps = if (filter == LibraryFilter.ALBUMS_AZ || filter == LibraryFilter.ARTISTS) {
-            val mediaType = if (filter == LibraryFilter.ARTISTS) 8 else 9
-            val dirs = runCatching { repository.getFirstCharacters(sectionId, mediaType) }.getOrDefault(emptyList())
-            var runningOffset = 0
-            dirs.mapNotNull { dir ->
-                val count = dir.size ?: 0
-                val lbl = dir.title.ifBlank { dir.key }
-                if (lbl.isBlank() || count <= 0) {
-                    null
-                } else {
-                    val jump = LetterJump(label = lbl, serverOffset = runningOffset)
-                    runningOffset += count
-                    jump
-                }
-            }
-        } else {
-            emptyList()
-        }
-    }
-
-    LaunchedEffect(sectionId, filter, pageBaseOffset, retryTick) {
+    LaunchedEffect(sectionId, filter, retryTick) {
         loading = true
         errorMessage = null
-        runCatching { gridState.scrollToItem(0) }
-
-        if (filter == LibraryFilter.ALBUMS_RECENT && pageBaseOffset == 0 && items.isEmpty()) {
-            items = runCatching { repository.getCachedAlbums() }.getOrDefault(emptyList())
-        } else {
-            items = emptyList()
-        }
 
         val result = runCatching {
             when (filter) {
-                LibraryFilter.ALBUMS_RECENT -> repository.getAlbumsPaged(sectionId, "addedAt:desc", pageBaseOffset, PAGE_SIZE)
-                LibraryFilter.ALBUMS_AZ -> repository.getAlbumsPaged(sectionId, "titleSort:asc", pageBaseOffset, PAGE_SIZE)
-                LibraryFilter.ARTISTS -> repository.getArtistsPaged(sectionId, "titleSort:asc", pageBaseOffset, PAGE_SIZE)
-                LibraryFilter.FOLDERS -> {
-                    val f = repository.getFolderContents(sectionId, null)
-                    PagedMediaResult(f, f.size)
-                }
-                LibraryFilter.PLAYLISTS -> {
-                    val p = repository.getPlaylists()
-                    PagedMediaResult(p, p.size)
-                }
-                LibraryFilter.COLLECTIONS -> {
-                    val c = repository.getCollections(sectionId)
-                    PagedMediaResult(c, c.size)
-                }
+                LibraryFilter.PLAYLISTS -> repository.getPlaylists()
+                LibraryFilter.FOLDERS -> repository.getFolderContents(sectionId, null)
+                LibraryFilter.COLLECTIONS -> repository.getCollections(sectionId)
             }
         }
-        result.onSuccess { page ->
-            items = page.items
-            totalSize = page.totalSize
+        result.onSuccess { list ->
+            items = list
+            if (gridState.layoutInfo.visibleItemsInfo.isNotEmpty() &&
+                (gridState.firstVisibleItemIndex > 0 || gridState.firstVisibleItemScrollOffset > 0)
+            ) {
+                runCatching { gridState.scrollToItem(0) }
+            }
         }.onFailure { err ->
-            val detail = err.message?.take(140) ?: "Unknown error"
-            errorMessage = "${err::class.simpleName}: $detail"
+            items = emptyList()
+            errorMessage = err.message?.take(140) ?: "Unknown error"
         }
         loading = false
-    }
-
-    // Infinite scroll pagination continuing from pageBaseOffset + items.size
-    val shouldLoadMore by remember(items.size, pageBaseOffset, totalSize, isPagedFilter, loading, loadingMore) {
-        derivedStateOf {
-            if (!isPagedFilter || loading || loadingMore) return@derivedStateOf false
-            if (pageBaseOffset + items.size >= totalSize) return@derivedStateOf false
-            val lastVisible = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            lastVisible >= (items.size - 16).coerceAtLeast(0)
-        }
-    }
-
-    LaunchedEffect(shouldLoadMore) {
-        if (!shouldLoadMore) return@LaunchedEffect
-        loadingMore = true
-        val start = pageBaseOffset + items.size
-        val nextPage = runCatching {
-            when (filter) {
-                LibraryFilter.ALBUMS_RECENT -> repository.getAlbumsPaged(sectionId, "addedAt:desc", start, PAGE_SIZE)
-                LibraryFilter.ALBUMS_AZ -> repository.getAlbumsPaged(sectionId, "titleSort:asc", start, PAGE_SIZE)
-                LibraryFilter.ARTISTS -> repository.getArtistsPaged(sectionId, "titleSort:asc", start, PAGE_SIZE)
-                else -> null
-            }
-        }.getOrNull()
-        if (nextPage != null && nextPage.items.isNotEmpty()) {
-            items = items + nextPage.items
-            totalSize = nextPage.totalSize
-        } else {
-            totalSize = pageBaseOffset + items.size
-        }
-        loadingMore = false
     }
 
     Column(
@@ -185,7 +95,7 @@ fun LibraryScreen(
             .padding(top = 28.dp, start = 36.dp, end = 36.dp),
     ) {
         Text(
-            text = if (totalSize > 0) "Library  •  $totalSize ${filter.label}" else "Library",
+            text = if (items.isNotEmpty()) "${filter.label}  •  ${items.size}" else "Library",
             style = MaterialTheme.typography.displaySmall,
             color = AmpColors.TextPrimary,
         )
@@ -199,58 +109,14 @@ fun LibraryScreen(
                     label = option.label,
                     icon = option.icon,
                     selected = filter == option,
+                    accentColor = accentColor,
                     onClick = {
                         if (filter != option) {
                             filter = option
-                            selectedLetter = null
-                            pageBaseOffset = 0
                         }
                     },
                 )
             }
-        }
-
-        if (letterJumps.size > 1) {
-            Spacer(Modifier.height(10.dp))
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                item(key = "letter_all") {
-                    AmpPillButton(
-                        label = "All",
-                        selected = selectedLetter == null,
-                        onClick = {
-                            selectedLetter = null
-                            pageBaseOffset = 0
-                        },
-                    )
-                }
-                itemsIndexed(
-                    items = letterJumps,
-                    key = { idx, jump -> "letter_${idx}_${jump.label}" },
-                ) { _, jump ->
-                    AmpPillButton(
-                        label = jump.label,
-                        selected = selectedLetter == jump.label,
-                        onClick = {
-                            if (selectedLetter == jump.label) {
-                                selectedLetter = null
-                                pageBaseOffset = 0
-                            } else {
-                                selectedLetter = jump.label
-                                pageBaseOffset = jump.serverOffset
-                            }
-                        },
-                    )
-                }
-            }
-        }
-
-        if (errorMessage != null && items.isNotEmpty()) {
-            Spacer(Modifier.height(10.dp))
-            Text(
-                text = "Refresh failed ($errorMessage) — showing cached items",
-                style = MaterialTheme.typography.bodyMedium,
-                color = AmpColors.Amber,
-            )
         }
 
         Spacer(Modifier.height(16.dp))
@@ -258,7 +124,7 @@ fun LibraryScreen(
         when {
             loading && items.isEmpty() -> {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = AmpColors.Amber)
+                    CircularProgressIndicator(color = accentColor)
                 }
             }
             errorMessage != null && items.isEmpty() -> {
@@ -274,6 +140,7 @@ fun LibraryScreen(
                             label = "Retry",
                             icon = Icons.Rounded.Refresh,
                             selected = true,
+                            accentColor = accentColor,
                             onClick = { retryTick++ },
                         )
                     }
@@ -292,13 +159,13 @@ fun LibraryScreen(
                 LazyVerticalGrid(
                     state = gridState,
                     columns = GridCells.Adaptive(minSize = 168.dp),
-                    contentPadding = PaddingValues(bottom = 92.dp, top = 8.dp),
+                    contentPadding = PaddingValues(bottom = 96.dp, top = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(20.dp),
                     verticalArrangement = Arrangement.spacedBy(24.dp),
                 ) {
                     itemsIndexed(
                         items = items,
-                        key = { idx, item -> "${filter.name}_${pageBaseOffset}_${idx}_${item.resolvedRatingKey}_${item.key}_${item.title}" },
+                        key = { idx, item -> "${filter.name}_${idx}_${item.resolvedRatingKey}_${item.key}_${item.title}" },
                     ) { _, item ->
                         val sub = when {
                             item.type == "playlist" -> item.leafCount?.let { "$it tracks" } ?: "Playlist"
@@ -309,21 +176,12 @@ fun LibraryScreen(
                         AmpMediaCard(
                             title = item.title.ifBlank { "Untitled" },
                             subtitle = sub,
-                            imageUrl = repository.buildThumbUrl(item.bestThumb, 220),
+                            imageUrl = repository.buildThumbUrl(item.bestThumb, 240),
                             circularImage = item.type == "artist",
+                            accentColor = accentColor,
                             onClick = { onOpenItem(item) },
+                            onQuickPlay = { onQuickPlayContainer(item) },
                         )
-                    }
-
-                    if (loadingMore) {
-                        item(span = { GridItemSpan(maxLineSpan) }, key = "loading_more_footer") {
-                            Box(
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 18.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                CircularProgressIndicator(color = AmpColors.Amber)
-                            }
-                        }
                     }
                 }
             }

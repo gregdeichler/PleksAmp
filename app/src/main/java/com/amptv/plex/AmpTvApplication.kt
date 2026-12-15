@@ -10,6 +10,7 @@ import com.amptv.plex.audio.PlaybackController
 import com.amptv.plex.data.local.AmpDatabase
 import com.amptv.plex.data.local.AuthStore
 import com.amptv.plex.data.repository.PlexRepository
+import com.amptv.plex.ui.theme.PaletteCache
 import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import okio.Path.Companion.toOkioPath
@@ -24,7 +25,11 @@ class AmpTvApplication : Application() {
         private set
     lateinit var imageOkHttpClient: OkHttpClient
         private set
+    lateinit var streamOkHttpClient: OkHttpClient
+        private set
     lateinit var imageLoader: ImageLoader
+        private set
+    lateinit var paletteCache: PaletteCache
         private set
     lateinit var database: AmpDatabase
         private set
@@ -51,10 +56,10 @@ class AmpTvApplication : Application() {
             .readTimeout(30, TimeUnit.SECONDS)
             .build()
 
-        // Separate, capped dispatcher for Coil image transcodes so modest TV boxes & Plex servers stay snappy
+        // Separate dispatcher for Coil image transcodes tuned for 2GB+ Google TV boxes
         val imageDispatcher = Dispatcher().apply {
-            maxRequests = 16
-            maxRequestsPerHost = 4
+            maxRequests = 20
+            maxRequestsPerHost = 6
         }
         imageOkHttpClient = OkHttpClient.Builder()
             .dispatcher(imageDispatcher)
@@ -62,23 +67,36 @@ class AmpTvApplication : Application() {
             .readTimeout(15, TimeUnit.SECONDS)
             .build()
 
-        // Tuned for modest RAM (2-3GB) Google TV cable boxes like Verizon Fios TV+
+        // Isolated dispatcher for lossless audio streams so browsing never interrupts playback buffering
+        val streamDispatcher = Dispatcher().apply {
+            maxRequests = 16
+            maxRequestsPerHost = 8
+        }
+        streamOkHttpClient = OkHttpClient.Builder()
+            .dispatcher(streamDispatcher)
+            .retryOnConnectionFailure(true)
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .build()
+
         imageLoader = ImageLoader.Builder(this)
             .components {
                 add(OkHttpNetworkFetcherFactory(callFactory = { imageOkHttpClient }))
             }
             .memoryCache {
                 MemoryCache.Builder()
-                    .maxSizePercent(this, 0.12)
+                    .maxSizePercent(this, 0.14)
                     .build()
             }
             .diskCache {
                 DiskCache.Builder()
                     .directory(File(cacheDir, "artwork_cache").toOkioPath())
-                    .maxSizeBytes(48L * 1024L * 1024L)
+                    .maxSizeBytes(64L * 1024L * 1024L)
                     .build()
             }
             .build()
+
+        paletteCache = PaletteCache(this, imageLoader)
 
         database = Room.databaseBuilder(
             this,
@@ -88,7 +106,7 @@ class AmpTvApplication : Application() {
 
         authStore = AuthStore(this)
         repository = PlexRepository(authStore, database, apiOkHttpClient)
-        playbackController = PlaybackController(this, repository, imageLoader)
+        playbackController = PlaybackController(this, repository, paletteCache)
     }
 
     private fun installCrashRecorder() {

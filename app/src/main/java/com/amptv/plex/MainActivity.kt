@@ -1,39 +1,40 @@
 package com.amptv.plex
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.view.KeyEvent
 import android.view.WindowManager
-import androidx.compose.runtime.DisposableEffect
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
-import androidx.compose.material.icons.rounded.Album
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.QueuePlayNext
-import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,24 +43,35 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
+import coil3.compose.AsyncImage
 import coil3.compose.setSingletonImageLoaderFactory
 import com.amptv.plex.audio.PlaybackController
 import com.amptv.plex.data.plex.PlexMetadata
 import com.amptv.plex.data.repository.PlexRepository
+import com.amptv.plex.ui.components.AddToPlaylistDialog
 import com.amptv.plex.ui.components.AmpNavRail
-import com.amptv.plex.ui.components.AmpPillButton
 import com.amptv.plex.ui.components.MiniPlayerBar
 import com.amptv.plex.ui.components.NavTab
+import com.amptv.plex.ui.components.QuickActionDialog
+import com.amptv.plex.ui.components.QuickActionTarget
+import com.amptv.plex.ui.components.SavePlaylistDialog
 import com.amptv.plex.ui.screens.AlbumDetailScreen
+import com.amptv.plex.ui.screens.AlbumsScreen
 import com.amptv.plex.ui.screens.ArtistDetailScreen
+import com.amptv.plex.ui.screens.ArtistsScreen
 import com.amptv.plex.ui.screens.AuthScreen
 import com.amptv.plex.ui.screens.ContainerBrowseMode
 import com.amptv.plex.ui.screens.FolderDetailScreen
@@ -72,7 +84,15 @@ import com.amptv.plex.ui.screens.SearchScreen
 import com.amptv.plex.ui.screens.SettingsScreen
 import com.amptv.plex.ui.theme.AmpColors
 import com.amptv.plex.ui.theme.AmpTheme
+import com.amptv.plex.ui.theme.PaletteCache
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 private sealed interface DetailRoute {
     data class Album(val ratingKey: String) : DetailRoute
@@ -90,12 +110,16 @@ private sealed interface DetailRoute {
 class MainActivity : ComponentActivity() {
 
     private lateinit var playbackController: PlaybackController
+    private val deepLinkUri = MutableStateFlow<Uri?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val app = application as AmpTvApplication
         playbackController = app.playbackController
         playbackController.connect()
+        if (intent?.action == Intent.ACTION_VIEW) {
+            deepLinkUri.value = intent.data
+        }
 
         setContent {
             setSingletonImageLoaderFactory { app.imageLoader }
@@ -103,8 +127,19 @@ class MainActivity : ComponentActivity() {
                 AmpTvRoot(
                     repository = app.repository,
                     playbackController = playbackController,
+                    paletteCache = app.paletteCache,
+                    deepLinkFlow = deepLinkUri,
+                    onConsumeDeepLink = { deepLinkUri.value = null },
                 )
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.action == Intent.ACTION_VIEW) {
+            deepLinkUri.value = intent.data
         }
     }
 
@@ -148,10 +183,15 @@ class MainActivity : ComponentActivity() {
 private fun AmpTvRoot(
     repository: PlexRepository,
     playbackController: PlaybackController,
+    paletteCache: PaletteCache,
+    deepLinkFlow: StateFlow<Uri?>,
+    onConsumeDeepLink: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val session by repository.sessionFlow.collectAsState(initial = null)
     val playbackState by playbackController.state.collectAsState()
+    val savedSession by playbackController.savedSession.collectAsState()
+    val pendingDeepLink by deepLinkFlow.collectAsState()
     var initialized by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
@@ -184,10 +224,17 @@ private fun AmpTvRoot(
 
     var selectedTab by remember { mutableStateOf(NavTab.HOME) }
     val backStack = remember { mutableStateListOf<DetailRoute>() }
-    var pendingTrackAction by remember { mutableStateOf<PlexMetadata?>(null) }
+    var pendingQuickAction by remember { mutableStateOf<QuickActionTarget?>(null) }
+    var playlistPickerTarget by remember { mutableStateOf<Pair<String, List<PlexMetadata>>?>(null) }
+    var playlistList by remember { mutableStateOf<List<PlexMetadata>>(emptyList()) }
+    var saveNewPlaylistTarget by remember { mutableStateOf<Pair<String, List<PlexMetadata>>?>(null) }
+    var showScreensaverPreview by remember { mutableStateOf(false) }
+    val navRailFocusRequester = remember { FocusRequester() }
 
     fun pushRoute(route: DetailRoute) {
-        backStack.add(route)
+        if (backStack.lastOrNull() != route) {
+            backStack.add(route)
+        }
     }
 
     fun popRoute() {
@@ -196,9 +243,19 @@ private fun AmpTvRoot(
         }
     }
 
-    BackHandler(enabled = pendingTrackAction != null || backStack.isNotEmpty() || selectedTab != NavTab.HOME) {
+    BackHandler(
+        enabled = showScreensaverPreview ||
+            saveNewPlaylistTarget != null ||
+            playlistPickerTarget != null ||
+            pendingQuickAction != null ||
+            backStack.isNotEmpty() ||
+            selectedTab != NavTab.HOME
+    ) {
         when {
-            pendingTrackAction != null -> pendingTrackAction = null
+            showScreensaverPreview -> showScreensaverPreview = false
+            saveNewPlaylistTarget != null -> saveNewPlaylistTarget = null
+            playlistPickerTarget != null -> playlistPickerTarget = null
+            pendingQuickAction != null -> pendingQuickAction = null
             backStack.isNotEmpty() -> popRoute()
             else -> selectedTab = NavTab.HOME
         }
@@ -210,27 +267,122 @@ private fun AmpTvRoot(
             return
         }
         playbackController.playTracks(tracks, startIndex, shuffle)
-        pendingTrackAction = null
+        pendingQuickAction = null
         selectedTab = NavTab.NOW_PLAYING
         backStack.clear()
     }
 
     fun handleTrackSelected(track: PlexMetadata) {
         if (playbackState.currentTrack != null) {
-            pendingTrackAction = track
+            pendingQuickAction = QuickActionTarget.Track(track)
         } else {
             playTracksAndFocus(listOf(track), 0, false)
         }
     }
 
-    fun playAlbumDirectly(albumRatingKey: String) {
+    fun playAlbumDirectly(albumRatingKey: String, shuffle: Boolean = false) {
         if (albumRatingKey.isBlank()) return
         scope.launch {
             val (_, tracks) = repository.getAlbumWithTracks(albumRatingKey)
             if (tracks.isNotEmpty()) {
-                playTracksAndFocus(tracks, 0, false)
+                playTracksAndFocus(tracks, 0, shuffle)
             } else {
                 playbackController.showToast("No playable tracks in this album")
+            }
+        }
+    }
+
+    fun queueAlbumNext(albumRatingKey: String, title: String?) {
+        if (albumRatingKey.isBlank()) return
+        scope.launch {
+            val (_, tracks) = repository.getAlbumWithTracks(albumRatingKey)
+            if (tracks.isNotEmpty()) playbackController.playNext(tracks, title)
+        }
+    }
+
+    fun addAlbumToQueue(albumRatingKey: String, title: String?) {
+        if (albumRatingKey.isBlank()) return
+        scope.launch {
+            val (_, tracks) = repository.getAlbumWithTracks(albumRatingKey)
+            if (tracks.isNotEmpty()) playbackController.appendToQueue(tracks, title)
+        }
+    }
+
+    fun openPlaylistPicker(label: String, tracks: List<PlexMetadata>) {
+        if (tracks.isEmpty()) return
+        scope.launch {
+            playlistList = runCatching { repository.getPlaylists() }.getOrDefault(emptyList())
+            playlistPickerTarget = label to tracks
+        }
+    }
+
+    fun addAlbumToPlaylist(albumRatingKey: String, title: String?) {
+        if (albumRatingKey.isBlank()) return
+        scope.launch {
+            val (_, tracks) = repository.getAlbumWithTracks(albumRatingKey)
+            if (tracks.isNotEmpty()) {
+                openPlaylistPicker(title ?: "Album", tracks)
+            } else {
+                playbackController.showToast("No tracks in album")
+            }
+        }
+    }
+
+    fun playArtistTop(artistRatingKey: String, shuffle: Boolean = false) {
+        val sectionId = activeSession.musicSectionId ?: return
+        if (artistRatingKey.isBlank()) return
+        scope.launch {
+            val tracks = if (shuffle) {
+                repository.getArtistAllTracks(sectionId, artistRatingKey)
+                    .ifEmpty { repository.getArtistTopTracks(sectionId, artistRatingKey) }
+            } else {
+                repository.getArtistTopTracks(sectionId, artistRatingKey)
+                    .ifEmpty { repository.getArtistAllTracks(sectionId, artistRatingKey) }
+            }
+            if (tracks.isNotEmpty()) {
+                playTracksAndFocus(tracks, 0, shuffle)
+            } else {
+                playbackController.showToast("No playable tracks for this artist")
+            }
+        }
+    }
+
+    LaunchedEffect(pendingDeepLink, activeSession.isConfigured) {
+        val uri = pendingDeepLink ?: return@LaunchedEffect
+        if (!activeSession.isConfigured) return@LaunchedEffect
+        onConsumeDeepLink()
+        val segments = uri.pathSegments
+        val itemType = segments.getOrNull(0).orEmpty()
+        val ratingKey = segments.getOrNull(1).orEmpty()
+        if (ratingKey.isNotBlank()) {
+            when (itemType) {
+                "album" -> playAlbumDirectly(ratingKey, false)
+                "artist" -> playArtistTop(ratingKey, false)
+                "playlist" -> {
+                    val tracks = repository.getPlaylistTracks(ratingKey)
+                    playTracksAndFocus(tracks, 0, false)
+                }
+                "track" -> {
+                    val item = repository.hydrateTrackIfNeeded(PlexMetadata(ratingKey = ratingKey, type = "track"))
+                    playTracksAndFocus(listOf(item), 0, false)
+                }
+                else -> playAlbumDirectly(ratingKey, false)
+            }
+        }
+    }
+
+    fun startArtistRadio(artistRatingKey: String) {
+        val sectionId = activeSession.musicSectionId ?: return
+        if (artistRatingKey.isBlank()) return
+        scope.launch {
+            val top = repository.getArtistTopTracks(sectionId, artistRatingKey)
+                .ifEmpty { repository.getArtistAllTracks(sectionId, artistRatingKey) }
+            val seed = top.firstOrNull()
+            if (seed != null) {
+                val radio = repository.getTrackRadioWithFallback(sectionId, seed)
+                playTracksAndFocus((top.take(5) + radio.tracks).distinctBy { it.resolvedRatingKey }, 0, true)
+            } else {
+                playbackController.showToast("No playable tracks found for this artist")
             }
         }
     }
@@ -258,6 +410,38 @@ private fun AmpTvRoot(
         }
     }
 
+    fun quickPlayItem(item: PlexMetadata) {
+        val id = item.resolvedRatingKey
+        val sectionId = activeSession.musicSectionId
+        when {
+            item.isPlayableTrack -> playTracksAndFocus(listOf(item), 0, false)
+            item.type == "album" && id.isNotBlank() -> playAlbumDirectly(id, false)
+            item.type == "artist" && id.isNotBlank() -> playArtistTop(id, false)
+            item.type == "playlist" && id.isNotBlank() -> scope.launch {
+                val tracks = repository.getPlaylistTracks(id)
+                playTracksAndFocus(tracks, 0, false)
+            }
+            item.type == "collection" && id.isNotBlank() -> scope.launch {
+                val (_, items) = repository.getCollectionItems(id)
+                val tracks = items.filter { it.isPlayableTrack }
+                if (tracks.isNotEmpty()) playTracksAndFocus(tracks, 0, false)
+            }
+            item.isFolderLike && item.key.isNotBlank() && sectionId != null -> scope.launch {
+                val tracks = repository.getFolderTracksRecursive(sectionId, item.key)
+                playTracksAndFocus(tracks, 0, false)
+            }
+            item.key.isNotBlank() -> playStation(item)
+        }
+    }
+
+    fun showContextMenuForItem(item: PlexMetadata) {
+        when {
+            item.isPlayableTrack -> pendingQuickAction = QuickActionTarget.Track(item)
+            item.type == "album" && item.resolvedRatingKey.isNotBlank() -> pendingQuickAction = QuickActionTarget.Album(item)
+            item.type == "artist" && item.resolvedRatingKey.isNotBlank() -> pendingQuickAction = QuickActionTarget.Artist(item)
+        }
+    }
+
     fun openMediaItem(item: PlexMetadata) {
         val id = item.resolvedRatingKey
         when {
@@ -278,6 +462,9 @@ private fun AmpTvRoot(
         }
     }
 
+    val activeAccent = playbackState.palette.accent
+    val currentPlayingKey = playbackState.currentTrack?.resolvedRatingKey
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -288,169 +475,245 @@ private fun AmpTvRoot(
                 selectedTab = selectedTab,
                 hasActiveTrack = playbackState.currentTrack != null,
                 isPlaying = playbackState.isPlaying,
+                accentColor = activeAccent,
+                navFocusRequester = navRailFocusRequester,
                 onSelectTab = { tab ->
                     backStack.clear()
-                    pendingTrackAction = null
+                    pendingQuickAction = null
                     selectedTab = tab
                 },
             )
 
-            Box(modifier = Modifier.weight(1f).fillMaxSize()) {
+            // Column hosts Screen Area (weight 1f) + Docked MiniPlayerBar so MiniPlayerBar NEVER overlaps buttons!
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxSize(),
+            ) {
                 val route = backStack.lastOrNull()
-                // Keep the active tab mounted underneath detail screens so Back preserves scroll state without refetching
                 Box(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer { alpha = if (route != null) 0f else 1f }
-                        .focusProperties {
-                            enter = { if (route != null) FocusRequester.Cancel else FocusRequester.Default }
-                        }
-                        .focusGroup(),
+                        .weight(1f)
+                        .fillMaxWidth(),
                 ) {
-                    when (selectedTab) {
-                        NavTab.HOME -> HomeScreen(
-                            session = activeSession,
-                            repository = repository,
-                            onOpenItem = ::openMediaItem,
-                            onPlayAlbum = ::playAlbumDirectly,
-                        )
-                        NavTab.LIBRARY -> LibraryScreen(
-                            session = activeSession,
-                            repository = repository,
-                            onOpenItem = ::openMediaItem,
-                        )
-                        NavTab.RADIO -> RadioScreen(
-                            session = activeSession,
-                            repository = repository,
-                            onPlayStation = ::playStation,
-                            onPlayTagMix = ::playTagMix,
-                        )
-                        NavTab.SEARCH -> SearchScreen(
-                            session = activeSession,
-                            repository = repository,
-                            onOpenItem = ::openMediaItem,
-                        )
-                        NavTab.NOW_PLAYING -> NowPlayingScreen(
-                            playbackState = playbackState,
-                            controller = playbackController,
-                            ambientEnabledSetting = activeSession.ambientModeEnabled,
-                            visualizerMode = activeSession.visualizerMode,
-                            onCycleVisualizer = {
-                                scope.launch {
-                                    repository.setVisualizerMode(activeSession.visualizerMode.next())
-                                }
-                            },
-                        )
-                        NavTab.SETTINGS -> SettingsScreen(
-                            session = activeSession,
-                            repository = repository,
-                            onOpenProfileSwitch = { pushRoute(DetailRoute.ProfileSwitch) },
-                            onSignedOut = {
-                                backStack.clear()
-                                selectedTab = NavTab.HOME
-                            },
-                        )
-                    }
-                }
-
-                if (route != null) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(AmpColors.Obsidian),
+                            .graphicsLayer { alpha = if (route != null) 0f else 1f }
+                            .focusProperties {
+                                enter = { if (route != null) FocusRequester.Cancel else FocusRequester.Default }
+                            }
+                            .focusGroup(),
                     ) {
-                        when (route) {
-                            is DetailRoute.Album -> AlbumDetailScreen(
-                                albumRatingKey = route.ratingKey,
-                                repository = repository,
-                                onBack = ::popRoute,
-                                onOpenAlbum = { if (it.isNotBlank()) pushRoute(DetailRoute.Album(it)) },
-                                onPlayTracks = ::playTracksAndFocus,
-                                onPlayNext = { tracks, label -> playbackController.playNext(tracks, label) },
-                                onAddToQueue = { tracks, label -> playbackController.appendToQueue(tracks, label) },
-                            )
-                            is DetailRoute.Artist -> ArtistDetailScreen(
+                        when (selectedTab) {
+                            NavTab.HOME -> HomeScreen(
                                 session = activeSession,
-                                artistRatingKey = route.ratingKey,
                                 repository = repository,
-                                onBack = ::popRoute,
-                                onOpenAlbum = { if (it.isNotBlank()) pushRoute(DetailRoute.Album(it)) },
-                                onPlayTracks = ::playTracksAndFocus,
-                            )
-                            is DetailRoute.Playlist -> FolderDetailScreen(
-                                mode = ContainerBrowseMode.PLAYLIST,
-                                session = activeSession,
-                                targetKey = route.ratingKey,
-                                title = route.title,
-                                breadcrumbs = listOf("Playlists", route.title),
-                                thumbPath = route.thumb,
-                                repository = repository,
-                                onBack = ::popRoute,
-                                onOpenSubfolder = { key, title ->
-                                    pushRoute(DetailRoute.Folder(key, title, listOf(route.title, title)))
+                                paletteCache = paletteCache,
+                                savedSession = savedSession,
+                                hasActivePlayback = playbackState.currentTrack != null,
+                                onResumeSession = {
+                                    playbackController.resumeSavedSession(autoPlay = true)
+                                    backStack.clear()
+                                    selectedTab = NavTab.NOW_PLAYING
                                 },
-                                onOpenAlbum = { if (it.isNotBlank()) pushRoute(DetailRoute.Album(it)) },
+                                onOpenItem = ::openMediaItem,
+                                onPlayAlbum = ::playAlbumDirectly,
                                 onOpenArtist = { if (it.isNotBlank()) pushRoute(DetailRoute.Artist(it)) },
-                                onPlayTracks = ::playTracksAndFocus,
-                                onPlayNext = { tracks, label -> playbackController.playNext(tracks, label) },
-                                onAddToQueue = { tracks, label -> playbackController.appendToQueue(tracks, label) },
+                                onQuickPlayItem = ::quickPlayItem,
+                                onShowItemMenu = ::showContextMenuForItem,
                             )
-                            is DetailRoute.Collection -> FolderDetailScreen(
-                                mode = ContainerBrowseMode.COLLECTION,
+                            NavTab.ARTISTS -> ArtistsScreen(
                                 session = activeSession,
-                                targetKey = route.ratingKey,
-                                title = route.title,
-                                breadcrumbs = listOf("Collections", route.title),
-                                thumbPath = route.thumb,
                                 repository = repository,
-                                onBack = ::popRoute,
-                                onOpenSubfolder = { key, title ->
-                                    pushRoute(DetailRoute.Folder(key, title, listOf(route.title, title)))
-                                },
-                                onOpenAlbum = { if (it.isNotBlank()) pushRoute(DetailRoute.Album(it)) },
+                                accentColor = activeAccent,
                                 onOpenArtist = { if (it.isNotBlank()) pushRoute(DetailRoute.Artist(it)) },
-                                onPlayTracks = ::playTracksAndFocus,
-                                onPlayNext = { tracks, label -> playbackController.playNext(tracks, label) },
-                                onAddToQueue = { tracks, label -> playbackController.appendToQueue(tracks, label) },
+                                onQuickPlayArtist = { playArtistTop(it, false) },
+                                onShowArtistMenu = { pendingQuickAction = QuickActionTarget.Artist(it) },
                             )
-                            is DetailRoute.Folder -> FolderDetailScreen(
-                                mode = ContainerBrowseMode.FOLDER,
+                            NavTab.ALBUMS -> AlbumsScreen(
                                 session = activeSession,
-                                targetKey = route.folderKey,
-                                title = route.title,
-                                breadcrumbs = route.breadcrumbs,
-                                thumbPath = null,
                                 repository = repository,
-                                onBack = ::popRoute,
-                                onOpenSubfolder = { key, subTitle ->
-                                    pushRoute(
-                                        DetailRoute.Folder(
-                                            folderKey = key,
-                                            title = subTitle,
-                                            breadcrumbs = route.breadcrumbs + subTitle,
-                                        )
-                                    )
-                                },
+                                accentColor = activeAccent,
                                 onOpenAlbum = { if (it.isNotBlank()) pushRoute(DetailRoute.Album(it)) },
-                                onOpenArtist = { if (it.isNotBlank()) pushRoute(DetailRoute.Artist(it)) },
-                                onPlayTracks = ::playTracksAndFocus,
-                                onPlayNext = { tracks, label -> playbackController.playNext(tracks, label) },
-                                onAddToQueue = { tracks, label -> playbackController.appendToQueue(tracks, label) },
+                                onQuickPlayAlbum = { playAlbumDirectly(it, false) },
+                                onShowAlbumMenu = { pendingQuickAction = QuickActionTarget.Album(it) },
                             )
-                            DetailRoute.ProfileSwitch -> ProfileSwitchScreen(
+                            NavTab.LIBRARY -> LibraryScreen(
+                                session = activeSession,
                                 repository = repository,
-                                onBack = ::popRoute,
-                                onUserSwitched = {
+                                accentColor = activeAccent,
+                                onOpenItem = ::openMediaItem,
+                                onQuickPlayContainer = ::quickPlayItem,
+                            )
+                            NavTab.RADIO -> RadioScreen(
+                                session = activeSession,
+                                repository = repository,
+                                accentColor = activeAccent,
+                                onPlayStation = ::playStation,
+                                onPlayTagMix = ::playTagMix,
+                            )
+                            NavTab.SEARCH -> SearchScreen(
+                                session = activeSession,
+                                repository = repository,
+                                accentColor = activeAccent,
+                                onOpenItem = ::openMediaItem,
+                                onQuickPlayItem = ::quickPlayItem,
+                                onShowItemMenu = ::showContextMenuForItem,
+                            )
+                            NavTab.NOW_PLAYING -> NowPlayingScreen(
+                                playbackState = playbackState,
+                                progressFlow = playbackController.progress,
+                                controller = playbackController,
+                                repository = repository,
+                                ambientEnabledSetting = activeSession.ambientModeEnabled,
+                                visualizerMode = activeSession.visualizerMode,
+                                navRailFocusRequester = navRailFocusRequester,
+                                onCycleVisualizer = {
+                                    scope.launch {
+                                        repository.setVisualizerMode(activeSession.visualizerMode.next())
+                                    }
+                                },
+                                onOpenArtist = { artistKey ->
+                                    if (artistKey.isNotBlank()) {
+                                        pushRoute(DetailRoute.Artist(artistKey))
+                                    }
+                                },
+                                onOpenAlbum = { albumKey ->
+                                    if (albumKey.isNotBlank()) {
+                                        pushRoute(DetailRoute.Album(albumKey))
+                                    }
+                                },
+                            )
+                            NavTab.SETTINGS -> SettingsScreen(
+                                session = activeSession,
+                                repository = repository,
+                                accentColor = activeAccent,
+                                onOpenProfileSwitch = { pushRoute(DetailRoute.ProfileSwitch) },
+                                onPreviewScreensaver = { showScreensaverPreview = true },
+                                onSignedOut = {
                                     backStack.clear()
                                     selectedTab = NavTab.HOME
                                 },
                             )
                         }
                     }
+
+                    if (route != null) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(AmpColors.Obsidian),
+                        ) {
+                            key(route) {
+                                when (route) {
+                                    is DetailRoute.Album -> AlbumDetailScreen(
+                                        albumRatingKey = route.ratingKey,
+                                        repository = repository,
+                                        paletteCache = paletteCache,
+                                        currentPlayingTrackKey = currentPlayingKey,
+                                        isPlaying = playbackState.isPlaying,
+                                        onBack = ::popRoute,
+                                        onOpenAlbum = { if (it.isNotBlank()) pushRoute(DetailRoute.Album(it)) },
+                                        onOpenArtist = { if (it.isNotBlank()) pushRoute(DetailRoute.Artist(it)) },
+                                        onPlayAlbum = { playAlbumDirectly(it, false) },
+                                        onShowAlbumMenu = { pendingQuickAction = QuickActionTarget.Album(it) },
+                                        onPlayTracks = ::playTracksAndFocus,
+                                        onPlayNext = { tracks, label -> playbackController.playNext(tracks, label) },
+                                        onAddToQueue = { tracks, label -> playbackController.appendToQueue(tracks, label) },
+                                    )
+                                    is DetailRoute.Artist -> ArtistDetailScreen(
+                                        session = activeSession,
+                                        artistRatingKey = route.ratingKey,
+                                        repository = repository,
+                                        paletteCache = paletteCache,
+                                        currentPlayingTrackKey = currentPlayingKey,
+                                        isPlaying = playbackState.isPlaying,
+                                        onBack = ::popRoute,
+                                        onOpenAlbum = { if (it.isNotBlank()) pushRoute(DetailRoute.Album(it)) },
+                                        onOpenArtist = { if (it.isNotBlank()) pushRoute(DetailRoute.Artist(it)) },
+                                        onPlayAlbum = { playAlbumDirectly(it, false) },
+                                        onShowAlbumMenu = { pendingQuickAction = QuickActionTarget.Album(it) },
+                                        onPlayTracks = ::playTracksAndFocus,
+                                        onPlayNext = { tracks, label -> playbackController.playNext(tracks, label) },
+                                        onAddToQueue = { tracks, label -> playbackController.appendToQueue(tracks, label) },
+                                    )
+                                    is DetailRoute.Playlist -> FolderDetailScreen(
+                                        mode = ContainerBrowseMode.PLAYLIST,
+                                        session = activeSession,
+                                        targetKey = route.ratingKey,
+                                        title = route.title,
+                                        breadcrumbs = listOf("Playlists", route.title),
+                                        thumbPath = route.thumb,
+                                        repository = repository,
+                                        onBack = ::popRoute,
+                                        onOpenSubfolder = { key, title ->
+                                            pushRoute(DetailRoute.Folder(key, title, listOf(route.title, title)))
+                                        },
+                                        onOpenAlbum = { if (it.isNotBlank()) pushRoute(DetailRoute.Album(it)) },
+                                        onOpenArtist = { if (it.isNotBlank()) pushRoute(DetailRoute.Artist(it)) },
+                                        onPlayTracks = ::playTracksAndFocus,
+                                        onPlayNext = { tracks, label -> playbackController.playNext(tracks, label) },
+                                        onAddToQueue = { tracks, label -> playbackController.appendToQueue(tracks, label) },
+                                    )
+                                    is DetailRoute.Collection -> FolderDetailScreen(
+                                        mode = ContainerBrowseMode.COLLECTION,
+                                        session = activeSession,
+                                        targetKey = route.ratingKey,
+                                        title = route.title,
+                                        breadcrumbs = listOf("Collections", route.title),
+                                        thumbPath = route.thumb,
+                                        repository = repository,
+                                        onBack = ::popRoute,
+                                        onOpenSubfolder = { key, title ->
+                                            pushRoute(DetailRoute.Folder(key, title, listOf(route.title, title)))
+                                        },
+                                        onOpenAlbum = { if (it.isNotBlank()) pushRoute(DetailRoute.Album(it)) },
+                                        onOpenArtist = { if (it.isNotBlank()) pushRoute(DetailRoute.Artist(it)) },
+                                        onPlayTracks = ::playTracksAndFocus,
+                                        onPlayNext = { tracks, label -> playbackController.playNext(tracks, label) },
+                                        onAddToQueue = { tracks, label -> playbackController.appendToQueue(tracks, label) },
+                                    )
+                                    is DetailRoute.Folder -> FolderDetailScreen(
+                                        mode = ContainerBrowseMode.FOLDER,
+                                        session = activeSession,
+                                        targetKey = route.folderKey,
+                                        title = route.title,
+                                        breadcrumbs = route.breadcrumbs,
+                                        thumbPath = null,
+                                        repository = repository,
+                                        onBack = ::popRoute,
+                                        onOpenSubfolder = { key, subTitle ->
+                                            pushRoute(
+                                                DetailRoute.Folder(
+                                                    folderKey = key,
+                                                    title = subTitle,
+                                                    breadcrumbs = route.breadcrumbs + subTitle,
+                                                )
+                                            )
+                                        },
+                                        onOpenAlbum = { if (it.isNotBlank()) pushRoute(DetailRoute.Album(it)) },
+                                        onOpenArtist = { if (it.isNotBlank()) pushRoute(DetailRoute.Artist(it)) },
+                                        onPlayTracks = ::playTracksAndFocus,
+                                        onPlayNext = { tracks, label -> playbackController.playNext(tracks, label) },
+                                        onAddToQueue = { tracks, label -> playbackController.appendToQueue(tracks, label) },
+                                    )
+                                    DetailRoute.ProfileSwitch -> ProfileSwitchScreen(
+                                        repository = repository,
+                                        onBack = ::popRoute,
+                                        onUserSwitched = {
+                                            backStack.clear()
+                                            selectedTab = NavTab.HOME
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
 
                 val keepAwake = playbackState.isPlaying && selectedTab == NavTab.NOW_PLAYING
-                val activity = androidx.compose.ui.platform.LocalContext.current as? ComponentActivity
+                val activity = LocalContext.current as? ComponentActivity
                 DisposableEffect(keepAwake) {
                     if (keepAwake) {
                         activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -462,128 +725,108 @@ private fun AmpTvRoot(
                     }
                 }
 
-                if (playbackState.currentTrack != null && selectedTab != NavTab.NOW_PLAYING && route != DetailRoute.ProfileSwitch) {
+                if (playbackState.currentTrack != null && (selectedTab != NavTab.NOW_PLAYING || route != null) && route != DetailRoute.ProfileSwitch) {
                     MiniPlayerBar(
                         playbackState = playbackState,
+                        progressFlow = playbackController.progress,
                         onOpenNowPlaying = {
                             backStack.clear()
                             selectedTab = NavTab.NOW_PLAYING
                         },
                         onTogglePlayPause = { playbackController.togglePlayPause() },
+                        onSkipPrevious = { playbackController.skipPrevious() },
                         onSkipNext = { playbackController.skipNext() },
-                        modifier = Modifier.align(Alignment.BottomCenter),
                     )
                 }
             }
         }
 
-        // Track quick-action modal dialog (traps D-pad focus and auto-focuses Play Now)
-        val chosenTrack = pendingTrackAction
-        if (chosenTrack != null) {
-            val playNowFocus = remember { FocusRequester() }
-            Dialog(
-                onDismissRequest = { pendingTrackAction = null },
-                properties = DialogProperties(usePlatformDefaultWidth = false),
-            ) {
-                LaunchedEffect(chosenTrack) {
-                    runCatching { playNowFocus.requestFocus() }
-                }
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color(0xBB050608)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(22.dp),
-                        color = AmpColors.SurfaceElevated,
-                        border = BorderStroke(1.5.dp, playbackState.palette.accent.copy(alpha = 0.7f)),
-                        shadowElevation = 24.dp,
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(28.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                        ) {
-                            Text(
-                                text = chosenTrack.title,
-                                style = MaterialTheme.typography.headlineMedium,
-                                color = AmpColors.TextPrimary,
-                            )
-                            Text(
-                                text = listOfNotNull(chosenTrack.grandparentTitle, chosenTrack.parentTitle).joinToString(" • "),
-                                style = MaterialTheme.typography.titleMedium,
-                                color = AmpColors.TextSecondary,
-                            )
-                            Spacer(Modifier.height(22.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                AmpPillButton(
-                                    label = "Play Now",
-                                    icon = Icons.Rounded.PlayArrow,
-                                    selected = true,
-                                    modifier = Modifier.focusRequester(playNowFocus),
-                                    onClick = { playTracksAndFocus(listOf(chosenTrack), 0, false) },
-                                )
-                                AmpPillButton(
-                                    label = "Play Next",
-                                    icon = Icons.Rounded.QueuePlayNext,
-                                    onClick = {
-                                        playbackController.playNext(listOf(chosenTrack))
-                                        pendingTrackAction = null
-                                    },
-                                )
-                                AmpPillButton(
-                                    label = "Add to Queue",
-                                    icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
-                                    onClick = {
-                                        playbackController.appendToQueue(listOf(chosenTrack))
-                                        pendingTrackAction = null
-                                    },
-                                )
-                            }
-                            Spacer(Modifier.height(12.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                AmpPillButton(
-                                    label = "Track Radio",
-                                    icon = Icons.Rounded.Radio,
-                                    onClick = {
-                                        pendingTrackAction = null
-                                        scope.launch {
-                                            val sim = repository.getSonicallySimilarTracks(chosenTrack.ratingKey)
-                                            playTracksAndFocus(listOf(chosenTrack) + sim, 0, false)
-                                        }
-                                    },
-                                )
-                                if (!chosenTrack.parentRatingKey.isNullOrBlank()) {
-                                    AmpPillButton(
-                                        label = "Go to Album",
-                                        icon = Icons.Rounded.Album,
-                                        onClick = {
-                                            pendingTrackAction = null
-                                            pushRoute(DetailRoute.Album(chosenTrack.parentRatingKey))
-                                        },
-                                    )
-                                }
-                                AmpPillButton(
-                                    label = "Cancel",
-                                    icon = Icons.Rounded.Close,
-                                    onClick = { pendingTrackAction = null },
-                                )
-                            }
-                        }
+        val actionTarget = pendingQuickAction
+        if (actionTarget != null) {
+            QuickActionDialog(
+                target = actionTarget,
+                accentColor = activeAccent,
+                onDismiss = { pendingQuickAction = null },
+                onPlayTrackNow = { track -> playTracksAndFocus(listOf(track), 0, false) },
+                onPlayTrackNext = { track -> playbackController.playNext(listOf(track)) },
+                onAddTrackToQueue = { track -> playbackController.appendToQueue(listOf(track)) },
+                onStartTrackRadio = { track ->
+                    scope.launch {
+                        val radio = repository.getTrackRadioWithFallback(activeSession.musicSectionId, track)
+                        playTracksAndFocus(listOf(track) + radio.tracks, 0, false)
                     }
-                }
-            }
+                },
+                onPlayAlbum = { key, shuffle -> playAlbumDirectly(key, shuffle) },
+                onQueueAlbumNext = { key, title -> queueAlbumNext(key, title) },
+                onAddAlbumToQueue = { key, title -> addAlbumToQueue(key, title) },
+                onOpenAlbum = { key -> if (key.isNotBlank()) pushRoute(DetailRoute.Album(key)) },
+                onPlayArtistTop = { key -> playArtistTop(key, false) },
+                onShuffleArtist = { key -> playArtistTop(key, true) },
+                onStartArtistRadio = { key -> startArtistRadio(key) },
+                onOpenArtist = { key -> if (key.isNotBlank()) pushRoute(DetailRoute.Artist(key)) },
+                onAddTrackToPlaylist = { track -> openPlaylistPicker(track.title, listOf(track)) },
+                onAddAlbumToPlaylist = { key, title -> addAlbumToPlaylist(key, title) },
+            )
         }
 
-        // Floating toast confirmation
+        val plPicker = playlistPickerTarget
+        if (plPicker != null) {
+            AddToPlaylistDialog(
+                targetLabel = plPicker.first,
+                playlists = playlistList,
+                accentColor = activeAccent,
+                onDismiss = { playlistPickerTarget = null },
+                onSelectPlaylist = { pl ->
+                    playlistPickerTarget = null
+                    scope.launch {
+                        val ok = repository.addTracksToPlaylist(pl.resolvedRatingKey, plPicker.second)
+                        playbackController.showToast(
+                            if (ok) "Added \"${plPicker.first}\" to ${pl.title}" else "Couldn't add to playlist"
+                        )
+                    }
+                },
+                onCreateNew = {
+                    val pending = plPicker
+                    playlistPickerTarget = null
+                    saveNewPlaylistTarget = pending
+                },
+            )
+        }
+
+        val savePl = saveNewPlaylistTarget
+        if (savePl != null) {
+            SavePlaylistDialog(
+                defaultTitle = savePl.first,
+                trackCount = savePl.second.size,
+                accentColor = activeAccent,
+                onDismiss = { saveNewPlaylistTarget = null },
+                onConfirmSave = { title ->
+                    saveNewPlaylistTarget = null
+                    scope.launch {
+                        repository.createPlaylistFromTracks(title, savePl.second)
+                        playbackController.showToast("Created playlist \"$title\"")
+                    }
+                },
+            )
+        }
+
+        if (showScreensaverPreview) {
+            ScreensaverPreviewOverlay(
+                playbackState = playbackState,
+                repository = repository,
+                accentColor = activeAccent,
+                onDismiss = { showScreensaverPreview = false },
+            )
+        }
+
         val toast = playbackState.toastMessage
         if (!toast.isNullOrBlank()) {
             Surface(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(top = 24.dp, end = 36.dp),
+                    .padding(top = 18.dp, end = 28.dp),
                 shape = RoundedCornerShape(999.dp),
-                color = AmpColors.Amber,
+                color = activeAccent,
                 shadowElevation = 12.dp,
             ) {
                 Text(
@@ -591,6 +834,115 @@ private fun AmpTvRoot(
                     style = MaterialTheme.typography.titleMedium,
                     color = Color(0xFF121008),
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ScreensaverPreviewOverlay(
+    playbackState: com.amptv.plex.audio.PlaybackUiState,
+    repository: PlexRepository,
+    accentColor: Color,
+    onDismiss: () -> Unit,
+) {
+    val overlayFocus = remember { FocusRequester() }
+    var timeText by remember { mutableStateOf("") }
+    var galleryItems by remember { mutableStateOf<List<PlexMetadata>>(emptyList()) }
+    var tick by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(Unit) {
+        runCatching { overlayFocus.requestFocus() }
+        galleryItems = runCatching {
+            repository.getCachedAlbums().ifEmpty { repository.getCachedRecentAlbums() }
+        }.getOrDefault(emptyList())
+        val fmt = SimpleDateFormat("h:mm a", Locale.getDefault())
+        while (isActive) {
+            timeText = fmt.format(Date())
+            delay(5_000L)
+            tick++
+        }
+    }
+
+    val track = playbackState.currentTrack
+    val fallback = if (galleryItems.isNotEmpty()) galleryItems[(tick / 3) % galleryItems.size] else null
+    val artUrl = playbackState.artworkUrl ?: fallback?.let { repository.buildThumbUrl(it.bestThumb, 420) }
+    val headline = track?.title ?: fallback?.title ?: "PleksAmp Studio"
+    val subline = track?.let { listOfNotNull(it.grandparentTitle, it.parentTitle).joinToString(" • ") }
+        ?: fallback?.parentTitle
+        ?: "OLED Ambient Screensaver"
+    val dx = (((tick % 7) - 3) * 14f)
+    val dy = ((((tick / 2) % 5) - 2) * 10f)
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xFF030407))
+            .focusRequester(overlayFocus)
+            .focusable()
+            .onPreviewKeyEvent { ev ->
+                if (ev.type == KeyEventType.KeyDown) {
+                    onDismiss()
+                    true
+                } else false
+            }
+            .clickable { onDismiss() },
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            modifier = Modifier
+                .padding(horizontal = 64.dp)
+                .graphicsLayer {
+                    translationX = dx
+                    translationY = dy
+                },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(36.dp),
+        ) {
+            if (artUrl != null) {
+                Surface(
+                    modifier = Modifier.size(210.dp),
+                    shape = RoundedCornerShape(18.dp),
+                    border = BorderStroke(1.dp, Color(0x33FFFFFF)),
+                    shadowElevation = 24.dp,
+                ) {
+                    AsyncImage(
+                        model = artUrl,
+                        contentDescription = headline,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(RoundedCornerShape(18.dp)),
+                    )
+                }
+            }
+            Column {
+                Text(
+                    text = timeText,
+                    style = MaterialTheme.typography.displaySmall,
+                    color = accentColor,
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = headline,
+                    style = MaterialTheme.typography.headlineLarge,
+                    color = AmpColors.TextPrimary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = subline,
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = AmpColors.TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(14.dp))
+                Text(
+                    text = "Press any button to exit preview",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = AmpColors.TextMuted,
                 )
             }
         }

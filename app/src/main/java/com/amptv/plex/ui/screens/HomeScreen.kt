@@ -1,5 +1,7 @@
 package com.amptv.plex.ui.screens
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -11,22 +13,28 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Restore
+import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -38,53 +46,109 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import com.amptv.plex.BuildConfig
+import com.amptv.plex.audio.DynamicPalette
+import com.amptv.plex.audio.SavedSessionSummary
 import com.amptv.plex.data.local.AmpSession
 import com.amptv.plex.data.plex.PlexHub
 import com.amptv.plex.data.plex.PlexMetadata
 import com.amptv.plex.data.repository.PlexRepository
+import com.amptv.plex.tv.TvChannelPublisher
 import com.amptv.plex.ui.components.AmpMediaCard
 import com.amptv.plex.ui.components.AmpPillButton
+import com.amptv.plex.ui.components.formatDurationMs
 import com.amptv.plex.ui.theme.AmpColors
+import com.amptv.plex.ui.theme.PaletteCache
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 
 @Composable
 fun HomeScreen(
     session: AmpSession,
     repository: PlexRepository,
+    paletteCache: PaletteCache,
+    savedSession: SavedSessionSummary? = null,
+    hasActivePlayback: Boolean = false,
+    onResumeSession: () -> Unit = {},
     onOpenItem: (PlexMetadata) -> Unit,
-    onPlayAlbum: (String) -> Unit,
+    onPlayAlbum: (String, Boolean) -> Unit,
+    onOpenArtist: (String) -> Unit,
+    onQuickPlayItem: (PlexMetadata) -> Unit,
+    onShowItemMenu: (PlexMetadata) -> Unit,
 ) {
+    val context = LocalContext.current
     val sectionId = session.musicSectionId ?: return
     var hubs by remember { mutableStateOf<List<PlexHub>>(emptyList()) }
+    var smartShelves by remember { mutableStateOf<List<PlexHub>>(emptyList()) }
     var cachedRecent by remember { mutableStateOf<List<PlexMetadata>>(emptyList()) }
+    var spotlightPalette by remember { mutableStateOf(DynamicPalette()) }
     var loading by remember { mutableStateOf(true) }
     var retryTick by remember { mutableIntStateOf(0) }
+    val recentVersion by repository.recentlyPlayedVersion.collectAsState()
 
-    LaunchedEffect(sectionId, retryTick) {
-        loading = true
+    LaunchedEffect(sectionId, retryTick, recentVersion) {
+        loading = hubs.isEmpty()
         cachedRecent = runCatching { repository.getCachedRecentAlbums() }.getOrDefault(emptyList())
-        val liveHubs = runCatching { repository.getHomeHubs(sectionId) }.getOrDefault(emptyList())
-        if (liveHubs.isNotEmpty()) {
-            hubs = liveHubs
+        coroutineScope {
+            val hubsDeferred = async {
+                runCatching {
+                    repository.getHomeHubs(sectionId, forceRefresh = recentVersion > 0)
+                }.getOrDefault(emptyList())
+            }
+            val smartDeferred = async {
+                runCatching {
+                    repository.getSmartShelves(sectionId, forceRefresh = recentVersion > 0)
+                }.getOrDefault(emptyList())
+            }
+            val liveHubs = hubsDeferred.await()
+            val liveShelves = smartDeferred.await()
+            if (liveHubs.isNotEmpty()) {
+                hubs = liveHubs
+            }
+            if (liveShelves.isNotEmpty()) {
+                smartShelves = liveShelves
+            }
+            val channelItems = (liveHubs.take(3) + liveShelves).flatMap { it.items }
+            if (channelItems.isNotEmpty()) {
+                TvChannelPublisher.publishListenNextChannel(context, repository, channelItems)
+            }
         }
         loading = false
     }
 
-    val displayHubs = remember(hubs, cachedRecent) {
-        if (hubs.isNotEmpty()) {
+    val displayHubs = remember(hubs, smartShelves, cachedRecent) {
+        val base = if (hubs.isNotEmpty()) {
             hubs
         } else if (cachedRecent.isNotEmpty()) {
             listOf(PlexHub(hubIdentifier = "cached", title = "Recently Added", metadata = cachedRecent))
         } else {
             emptyList()
         }
+        if (smartShelves.isEmpty()) base
+        else {
+            val head = base.take(2)
+            val tail = base.drop(2)
+            head + smartShelves + tail
+        }
     }
 
     val spotlightAlbum = remember(displayHubs) {
         displayHubs.flatMap { it.items }.firstOrNull { it.type == "album" && it.resolvedRatingKey.isNotBlank() }
     }
+
+    LaunchedEffect(spotlightAlbum?.resolvedRatingKey) {
+        val url = spotlightAlbum?.let { repository.buildThumbUrl(it.bestThumb, 360) }
+        if (url != null) {
+            spotlightPalette = paletteCache.getOrExtract(url)
+        }
+    }
+
+    val accent by animateColorAsState(spotlightPalette.accent, tween(700), label = "homeAccent")
+    val glowPrimary by animateColorAsState(spotlightPalette.primary, tween(700), label = "homeGlow")
 
     if (loading && displayHubs.isEmpty()) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -113,135 +177,251 @@ fun HomeScreen(
         return
     }
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(top = 28.dp, bottom = 92.dp),
-        verticalArrangement = Arrangement.spacedBy(26.dp),
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(glowPrimary.copy(alpha = 0.28f), AmpColors.Obsidian, AmpColors.Obsidian)
+                )
+            ),
     ) {
-        item(key = "header") {
-            Column(Modifier.padding(horizontal = 36.dp)) {
-                Text(
-                    text = "PleksAmp",
-                    style = MaterialTheme.typography.displaySmall,
-                    color = AmpColors.TextPrimary,
-                )
-                Text(
-                    text = "${session.musicSectionTitle ?: "Music"} • ${session.serverName ?: "Plex"} • ${if (session.isLocalConnection) "Direct LAN" else "Remote"} • v1.3.2",
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = AmpColors.TextSecondary,
-                )
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(top = 26.dp, bottom = 96.dp),
+            verticalArrangement = Arrangement.spacedBy(26.dp),
+        ) {
+            item(key = "header") {
+                Column(Modifier.padding(horizontal = 36.dp)) {
+                    Text(
+                        text = "PleksAmp",
+                        style = MaterialTheme.typography.displaySmall,
+                        color = AmpColors.TextPrimary,
+                    )
+                    Text(
+                        text = "${session.musicSectionTitle ?: "Music"} • ${session.serverName ?: "Plex"} • ${if (session.isLocalConnection) "Direct LAN" else "Remote"} • v${BuildConfig.VERSION_NAME}",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = AmpColors.TextSecondary,
+                    )
+                }
             }
-        }
 
-        if (spotlightAlbum != null) {
-            item(key = "spotlight_${spotlightAlbum.resolvedRatingKey}") {
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 36.dp)
-                        .height(196.dp),
-                    shape = RoundedCornerShape(22.dp),
-                    color = AmpColors.Surface,
-                    border = BorderStroke(1.dp, AmpColors.Divider),
-                ) {
-                    Box(Modifier.fillMaxSize()) {
-                        AsyncImage(
-                            model = repository.buildThumbUrl(spotlightAlbum.art ?: spotlightAlbum.bestThumb, 960),
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(
-                                    Brush.horizontalGradient(
-                                        colors = listOf(Color(0xF0090B10), Color(0xCC090B10), Color(0x44090B10))
-                                    )
-                                )
-                        )
+            if (savedSession != null && !hasActivePlayback) {
+                item(key = "resume_listening_${savedSession.trackTitle}") {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 36.dp),
+                        shape = RoundedCornerShape(18.dp),
+                        color = AmpColors.SurfaceElevated,
+                        border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
+                        shadowElevation = 12.dp,
+                    ) {
                         Row(
-                            modifier = Modifier.fillMaxSize().padding(22.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 14.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(22.dp),
+                            horizontalArrangement = Arrangement.spacedBy(16.dp),
                         ) {
                             AsyncImage(
-                                model = repository.buildThumbUrl(spotlightAlbum.bestThumb, 420),
-                                contentDescription = spotlightAlbum.title,
+                                model = savedSession.artworkUrl,
+                                contentDescription = savedSession.trackTitle,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
-                                    .size(148.dp)
-                                    .clip(RoundedCornerShape(14.dp)),
+                                    .size(56.dp)
+                                    .clip(RoundedCornerShape(10.dp)),
                             )
                             Column(Modifier.weight(1f)) {
                                 Text(
-                                    text = "SPOTLIGHT",
+                                    text = "RESUME LISTENING  •  ${savedSession.trackCount} TRACKS SAVED",
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = AmpColors.Amber,
+                                    color = accent,
                                 )
-                                Spacer(Modifier.height(4.dp))
                                 Text(
-                                    text = spotlightAlbum.title,
-                                    style = MaterialTheme.typography.headlineMedium,
+                                    text = savedSession.trackTitle,
+                                    style = MaterialTheme.typography.titleLarge,
                                     color = AmpColors.TextPrimary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
-                                    text = listOfNotNull(spotlightAlbum.parentTitle, spotlightAlbum.year?.toString()).joinToString(" • "),
-                                    style = MaterialTheme.typography.titleMedium,
+                                    text = buildString {
+                                        append(savedSession.artistName)
+                                        if (savedSession.albumTitle.isNotBlank()) append(" • ${savedSession.albumTitle}")
+                                        if (savedSession.positionMs > 0L) {
+                                            append(" • ${formatDurationMs(savedSession.positionMs)} / ${formatDurationMs(savedSession.durationMs)}")
+                                        }
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium,
                                     color = AmpColors.TextSecondary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                Spacer(Modifier.height(14.dp))
-                                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                    AmpPillButton(
-                                        label = "Play Album",
-                                        icon = Icons.Rounded.PlayArrow,
-                                        selected = true,
-                                        onClick = { onPlayAlbum(spotlightAlbum.resolvedRatingKey) },
+                            }
+                            AmpPillButton(
+                                label = "Resume",
+                                icon = Icons.Rounded.Restore,
+                                selected = true,
+                                accentColor = accent,
+                                onClick = onResumeSession,
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (spotlightAlbum != null) {
+                item(key = "spotlight_${spotlightAlbum.resolvedRatingKey}") {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 36.dp)
+                            .height(212.dp),
+                        shape = RoundedCornerShape(22.dp),
+                        color = AmpColors.Surface,
+                        border = BorderStroke(1.dp, accent.copy(alpha = 0.35f)),
+                        shadowElevation = 18.dp,
+                    ) {
+                        Box(Modifier.fillMaxSize()) {
+                            AsyncImage(
+                                model = repository.buildThumbUrl(spotlightAlbum.art ?: spotlightAlbum.bestThumb, 960),
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(
+                                        Brush.horizontalGradient(
+                                            colors = listOf(Color(0xF207090E), Color(0xD407090E), Color(0x5507090E))
+                                        )
                                     )
-                                    AmpPillButton(
-                                        label = "Open Details",
-                                        icon = Icons.Rounded.Album,
-                                        onClick = { onOpenItem(spotlightAlbum) },
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(24.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(24.dp),
+                            ) {
+                                // Album art with subtle vinyl peek
+                                Box(
+                                    modifier = Modifier.size(width = 188.dp, height = 158.dp),
+                                    contentAlignment = Alignment.CenterStart,
+                                ) {
+                                    Surface(
+                                        modifier = Modifier
+                                            .offset(x = 34.dp)
+                                            .size(148.dp),
+                                        shape = CircleShape,
+                                        color = Color(0xFF0E1016),
+                                        border = BorderStroke(1.dp, Color(0x33FFFFFF)),
+                                    ) {
+                                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                            Surface(
+                                                modifier = Modifier.size(46.dp),
+                                                shape = CircleShape,
+                                                color = accent.copy(alpha = 0.78f),
+                                            ) {}
+                                        }
+                                    }
+                                    AsyncImage(
+                                        model = repository.buildThumbUrl(spotlightAlbum.bestThumb, 420),
+                                        contentDescription = spotlightAlbum.title,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(156.dp)
+                                            .clip(RoundedCornerShape(14.dp)),
                                     )
+                                }
+
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        text = spotlightAlbum.title,
+                                        style = MaterialTheme.typography.headlineMedium,
+                                        color = AmpColors.TextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = listOfNotNull(spotlightAlbum.parentTitle, spotlightAlbum.year?.toString()).joinToString(" • "),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = accent,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Spacer(Modifier.height(16.dp))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        AmpPillButton(
+                                            label = "Play Album",
+                                            icon = Icons.Rounded.PlayArrow,
+                                            selected = true,
+                                            accentColor = accent,
+                                            onClick = { onPlayAlbum(spotlightAlbum.resolvedRatingKey, false) },
+                                        )
+                                        AmpPillButton(
+                                            label = "Shuffle",
+                                            icon = Icons.Rounded.Shuffle,
+                                            accentColor = accent,
+                                            onClick = { onPlayAlbum(spotlightAlbum.resolvedRatingKey, true) },
+                                        )
+                                        AmpPillButton(
+                                            label = "Open Album",
+                                            icon = Icons.Rounded.Album,
+                                            accentColor = accent,
+                                            onClick = { onOpenItem(spotlightAlbum) },
+                                        )
+                                        if (!spotlightAlbum.parentRatingKey.isNullOrBlank()) {
+                                            AmpPillButton(
+                                                label = "View Artist",
+                                                icon = Icons.Rounded.Person,
+                                                accentColor = accent,
+                                                onClick = { onOpenArtist(spotlightAlbum.parentRatingKey) },
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
-        }
 
-        itemsIndexed(
-            items = displayHubs,
-            key = { hubIdx, hub -> "hub_${hubIdx}_${hub.hubIdentifier}_${hub.title}" },
-        ) { hubIdx, hub ->
-            Column {
-                Text(
-                    text = hub.title,
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = AmpColors.TextPrimary,
-                    modifier = Modifier.padding(horizontal = 36.dp),
-                )
-                Spacer(Modifier.height(14.dp))
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 36.dp),
-                    horizontalArrangement = Arrangement.spacedBy(20.dp),
-                ) {
-                    itemsIndexed(
-                        items = hub.items,
-                        key = { itemIdx, item -> "h${hubIdx}_i${itemIdx}_${item.resolvedRatingKey}_${item.title}" },
-                    ) { _, item ->
-                        AmpMediaCard(
-                            title = item.title,
-                            subtitle = item.parentTitle ?: item.grandparentTitle ?: item.year?.toString().orEmpty(),
-                            imageUrl = repository.buildThumbUrl(item.bestThumb, 220),
-                            circularImage = item.type == "artist",
-                            onClick = { onOpenItem(item) },
-                        )
+            itemsIndexed(
+                items = displayHubs,
+                key = { hubIdx, hub -> "hub_${hubIdx}_${hub.hubIdentifier}_${hub.title}" },
+            ) { hubIdx, hub ->
+                Column {
+                    Text(
+                        text = hub.title,
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = AmpColors.TextPrimary,
+                        modifier = Modifier.padding(horizontal = 36.dp),
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 36.dp),
+                        horizontalArrangement = Arrangement.spacedBy(20.dp),
+                    ) {
+                        itemsIndexed(
+                            items = hub.items,
+                            key = { itemIdx, item -> "h${hubIdx}_i${itemIdx}_${item.resolvedRatingKey}_${item.title}" },
+                        ) { _, item ->
+                            val supportsMenu = item.type in setOf("album", "artist", "track") || item.isPlayableTrack
+                            AmpMediaCard(
+                                title = item.title,
+                                subtitle = item.parentTitle ?: item.grandparentTitle ?: item.year?.toString().orEmpty(),
+                                imageUrl = repository.buildThumbUrl(item.bestThumb, 240),
+                                circularImage = item.type == "artist",
+                                accentColor = accent,
+                                badgeText = if (item.type == "album") item.year?.toString() else null,
+                                onClick = { onOpenItem(item) },
+                                onQuickPlay = if (supportsMenu) ({ onQuickPlayItem(item) }) else null,
+                                onContextMenu = if (supportsMenu) ({ onShowItemMenu(item) }) else null,
+                            )
+                        }
                     }
                 }
             }

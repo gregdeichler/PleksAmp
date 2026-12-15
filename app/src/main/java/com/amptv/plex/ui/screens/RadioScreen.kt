@@ -28,6 +28,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import com.amptv.plex.data.local.AmpSession
 import com.amptv.plex.data.plex.PlexMetadata
@@ -41,6 +42,7 @@ import com.amptv.plex.ui.theme.AmpColors
 fun RadioScreen(
     session: AmpSession,
     repository: PlexRepository,
+    accentColor: Color = AmpColors.Amber,
     onPlayStation: (PlexMetadata) -> Unit,
     onPlayTagMix: (tagType: String, tagKey: String) -> Unit,
 ) {
@@ -54,16 +56,19 @@ fun RadioScreen(
 
     LaunchedEffect(sectionId, retryTick) {
         loading = true
-        stations = runCatching { repository.getStations(sectionId) }.getOrDefault(emptyList())
-        moods = runCatching { repository.getSectionTags(sectionId, "mood").take(24) }.getOrDefault(emptyList())
-        styles = runCatching { repository.getSectionTags(sectionId, "style").take(24) }.getOrDefault(emptyList())
-        decades = runCatching { repository.getSectionTags(sectionId, "decade").take(16) }.getOrDefault(emptyList())
+        val bundle = runCatching { repository.getRadioBundle(sectionId, forceRefresh = retryTick > 0) }.getOrNull()
+        if (bundle != null) {
+            stations = bundle.stations
+            moods = bundle.moods
+            styles = bundle.styles
+            decades = bundle.decades
+        }
         loading = false
     }
 
     if (loading && stations.isEmpty() && moods.isEmpty()) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator(color = AmpColors.Amber)
+            CircularProgressIndicator(color = accentColor)
         }
         return
     }
@@ -81,6 +86,7 @@ fun RadioScreen(
                     label = "Retry",
                     icon = Icons.Rounded.Refresh,
                     selected = true,
+                    accentColor = accentColor,
                     onClick = { retryTick++ },
                 )
             }
@@ -90,7 +96,7 @@ fun RadioScreen(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(top = 32.dp, bottom = 92.dp),
+        contentPadding = PaddingValues(top = 32.dp, bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(28.dp),
     ) {
         item(key = "radio_header") {
@@ -131,7 +137,9 @@ fun RadioScreen(
                                 subtitle = station.summary ?: "Plex Radio",
                                 imageUrl = repository.buildThumbUrl(station.bestThumb, 240),
                                 cardWidth = 184.dp,
+                                accentColor = accentColor,
                                 onClick = { onPlayStation(station) },
+                                onQuickPlay = { onPlayStation(station) },
                             )
                         }
                     }
@@ -160,6 +168,7 @@ fun RadioScreen(
                             AmpPillButton(
                                 label = mood.title,
                                 icon = Icons.Rounded.Mood,
+                                accentColor = accentColor,
                                 onClick = { onPlayTagMix("mood", mood.key) },
                             )
                         }
@@ -189,6 +198,7 @@ fun RadioScreen(
                             AmpPillButton(
                                 label = style.title,
                                 icon = Icons.Rounded.AutoAwesome,
+                                accentColor = accentColor,
                                 onClick = { onPlayTagMix("style", style.key) },
                             )
                         }
@@ -216,8 +226,9 @@ fun RadioScreen(
                             key = { idx, decade -> "decade_${idx}_${decade.key}" },
                         ) { _, decade ->
                             AmpPillButton(
-                                label = "${decade.title}s",
+                                label = if (decade.title.endsWith("s", ignoreCase = true)) decade.title else "${decade.title}s",
                                 icon = Icons.Rounded.History,
+                                accentColor = accentColor,
                                 onClick = { onPlayTagMix("decade", decade.key) },
                             )
                         }

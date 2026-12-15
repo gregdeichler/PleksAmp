@@ -486,7 +486,7 @@ private fun FolderQueueChip(
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(10.dp),
         color = if (focused) AmpColors.Amber else AmpColors.Surface,
-        border = BorderStroke(1.dp, if (focused) AmpColors.FocusBorder else AmpColors.Divider),
+        border = BorderStroke(1.dp, if (focused) AmpColors.Amber else AmpColors.Divider),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),

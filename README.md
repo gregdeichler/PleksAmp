@@ -1,45 +1,38 @@
-# AmpTV — TV-First Plexamp for Google TV
+# PleksAmp — TV-First Plexamp Client for Google TV (v3.1.0)
 
-A native Android TV (**Kotlin + Jetpack Compose + Media3 ExoPlayer**) Plex music client built from the ground up for speed on modest Google TV cable boxes (like the **Verizon Fios TV+ / Google TV box**) and a living-room celebration of music.
+A native Android TV (**Kotlin + Jetpack Compose + Media3 ExoPlayer + Jellyfin FFmpeg decoder**) Plex music client built from the ground up for crisp 10-foot living-room presentation and smooth playback on Google TV devices.
 
-## Features
+## Features (v3.1.0)
 
-- **Zero-Typing Plex Login & Plex Home Switching:** Sign in via `plex.tv/link` 4-character PIN, auto-probe for the fastest direct LAN Plex connection, and switch between Plex Home profiles (including PIN-protected accounts) with a TV D-pad PIN pad.
-- **Tuned for Fios Cable-Box Hardware:** Pure native Compose UI (zero JS bridge), Room SQLite cache-first Home & Library loading, and a 2GB-RAM-friendly Coil 3 artwork cache.
-- **Gapless Lossless Audio + ReplayGain:** Media3 `ExoPlayer` with a custom `ReplayGainAudioProcessor` applying Plex's per-track `gain`/`peak` loudness leveling plus live `/:/timeline` scrobbling.
+- **Zero-Typing Plex Login & Plex Home Switching:** Sign in via `plex.tv/link` 4-character PIN, automatically probe for the fastest direct LAN Plex connection, and switch between Plex Home profiles (including PIN-protected accounts) with a TV D-pad PIN pad.
+- **Persistent Session & Instant Resume:** Saves your active queue and playback cursor across force-stops and reboots, surfacing a **Resume Listening** banner right on Home.
+- **Gapless Lossless Audio & FFmpeg Software Decoding:** Media3 `ExoPlayer` paired with Jellyfin's FFmpeg extension (`FLAC`, `ALAC`, `PCM`, etc.), live `/:/timeline` scrobbling, ReplayGain loudness leveling, and ramp-aware Sweet Fades.
+- **10-Band Parametric EQ & Pure Direct:**
+  - Zero-allocation 10-band ISO peaking EQ (`31Hz`–`16kHz`) with presets (**Flat**, **Late Night** DRC, **Warm Vinyl**, **Acoustic**, **Bass Lift**, and **Custom** D-pad-tunable curve).
+  - **Pure Direct** DSP bypass for bit-identical audio output (with API 33+ direct playback detection).
 - **Living-Room Now Playing:**
-  - Full-bleed dynamic color palette extracted from album artwork
-  - Real-time **Audio Visualizer** (24-band **Spectrum Bars** or **Ambient Pulse**, computed directly from Media3 PCM without mic permission)
-  - High-res audio chain badge (`FLAC • 24-bit / 96kHz`)
+  - Full-bleed dynamic palette extracted from album artwork
+  - Real-time PCM audio visualizer and live Signal Path / mastering badge
   - Interactive **5-Star Rating** synced to Plex
-  - **Track Radio** (Sonic Analysis `/nearest`), **Up Next** queue drawer, and auto-scrolling **Synced Lyrics** (`LRC`)
-  - **OLED-Safe Auto-Ambient Mode** (triggers after 60s of idle playback with gentle anti-burn-in drift)
-- **Full Plexamp Discovery:** Home Hubs, Albums, Artists (with Top Tracks & Artist Radio), **Playlists**, **Plex Stations**, **Mood / Style / Decade Radio**, **Sonically Similar Albums**, and instant TV search.
-- **Mini Player & Remote Keys:** Persistent bottom mini-player across browse screens plus full hardware Play/Pause, Next, Previous, Fast-Forward, and Rewind remote key support.
+  - **Gatefold Liner Notes & Mastering Inspector** (studio/release info, codec/ReplayGain telemetry, album & artist bios, plus quick links by year/label)
+  - Auto-scrolling **Synced & Plain Lyrics**, **Up Next** queue drawer with **Save Queue as Plex Playlist**, **Add to Playlist** quick actions, and Track Radio
+  - OLED-safe **Screensaver & Ambient Mode** (`PleksAmpDreamService`)
+- **Audiophile Discovery & Google TV Integration:** Home Hubs, **Smart Shelves** (*5-Star Vault*, *Unplayed Gems*, *Heavy Rotation*), Albums, Artists, Playlists, Stations, Search, plus a **Google TV Listen Next** Home Channel with `amptv://play/...` deep links.
 
 ## Building via GitHub Actions (No Local Android Studio Needed)
 
-1. Push this folder to a new GitHub repository (`main` branch):
-   ```bash
-   git init
-   git branch -M main
-   git add .
-   git commit -m "Initial AmpTV release"
-   git remote add origin git@github.com:<your-username>/amptv.git
-   git push -u origin main
-   ```
-2. Open the **Actions** tab on GitHub — the **Build AmpTV Android TV APK** workflow automatically compiles the APK with JDK 17 + Gradle 8.10.2 and uploads `AmpTV-google-tv-apk`.
-3. Tag a version (`git tag v1.0.0 && git push --tags`) to automatically publish a GitHub Release with the APK attached.
+1. Push this repository to GitHub (`main` branch).
+2. Open the **Actions** tab on GitHub — the **Build AmpTV Android TV APK** workflow ([`.github/workflows/build-apk.yml`](.github/workflows/build-apk.yml)) compiles the debug APK with JDK 17 + Gradle 8.10.2 and uploads the `PleksAmp-apk` artifact.
+3. Tag a version (for example `git tag v3.1.0 && git push --tags`) to automatically publish a GitHub Release with `app-debug.apk` attached.
 
-## Sideloading onto Your Verizon Fios Google TV Box
+## Sideloading onto Google TV
 
-1. On the Verizon Fios Google TV box, go to **Settings > System > About** and click **Android TV OS build** 7 times to enable **Developer options**.
-2. Go to **Settings > System > Developer options** and enable **USB debugging** (and **Wireless debugging** if present).
-3. Find the box's IP address under **Settings > Network & Internet** (e.g. `192.168.1.42`).
-4. Install `adb` on your Mac (`brew install android-platform-tools`), then sideload the downloaded APK:
+1. On your Google TV box, open **Settings > System > About** and select **Android TV OS build** 7 times to enable **Developer options**.
+2. Enable **USB debugging** / **Wireless debugging** under **Settings > System > Developer options**.
+3. Connect with `adb` and install the APK:
    ```bash
-   adb connect 192.168.1.42:5555
-   adb -s 192.168.1.42:5555 install -r app-debug.apk
-   adb -s 192.168.1.42:5555 shell monkey -p com.amptv.plex -c android.intent.category.LEANBACK_LAUNCHER 1
+   adb connect <tv-ip>:<port>
+   adb -s <tv-ip>:<port> install -r app-debug.apk
+   adb -s <tv-ip>:<port> shell monkey -p com.amptv.plex -c android.intent.category.LEANBACK_LAUNCHER 1
    ```
-   *(If building locally with Android Studio/Gradle, you can also run `./scripts/sideload.sh 192.168.1.42`.)*
+   *(When building locally, `./scripts/sideload.sh <tv-ip>` is also included.)*

@@ -137,6 +137,17 @@ data class PlexHub(
 }
 
 @Serializable
+data class PlexTag(
+    val tag: String = "",
+)
+
+@Serializable
+data class PlexRelatedContainer(
+    @SerialName("Hub")
+    val hubs: List<PlexHub> = emptyList(),
+)
+
+@Serializable
 data class PlexMetadata(
     val ratingKey: String = "",
     val key: String = "",
@@ -151,6 +162,8 @@ data class PlexMetadata(
     val index: Int? = null,
     val parentIndex: Int? = null,
     val year: Int? = null,
+    val originallyAvailableAt: String? = null,
+    val studio: String? = null,
     val duration: Long? = null,
     val leafCount: Int? = null,
     val childCount: Int? = null,
@@ -162,6 +175,12 @@ data class PlexMetadata(
     val userRating: Float? = null,
     val viewCount: Int? = null,
     val addedAt: Long? = null,
+    @SerialName("Genre")
+    val genres: List<PlexTag> = emptyList(),
+    @SerialName("Style")
+    val styles: List<PlexTag> = emptyList(),
+    @SerialName("Related")
+    val related: PlexRelatedContainer? = null,
     @SerialName("Media")
     val media: List<PlexMedia> = emptyList(),
 ) {
@@ -196,6 +215,24 @@ data class PlexMetadata(
             if (ratingKey.isNotBlank()) return ratingKey
             val match = Regex("""/library/(?:metadata|collections)/(\d+)""").find(key)
             return match?.groupValues?.getOrNull(1).orEmpty()
+        }
+
+    val genreSummary: String
+        get() {
+            val tags = (genres + styles).map { it.tag.trim() }.filter { it.isNotBlank() }.distinct()
+            return tags.take(2).joinToString(" • ")
+        }
+
+    val channelLabel: String
+        get() {
+            val ch = audioStream?.channels ?: media.firstOrNull()?.audioChannels ?: return ""
+            return when (ch) {
+                1 -> "Mono"
+                2 -> "Stereo"
+                6 -> "5.1"
+                8 -> "7.1"
+                else -> "${ch}ch"
+            }
         }
 
     val audioQualityLabel: String
@@ -265,7 +302,9 @@ data class PlexStream(
 data class LyricLine(
     val timeMs: Long,
     val text: String,
-)
+) {
+    val isTimed: Boolean get() = timeMs >= 0L
+}
 
 object LrcParser {
     private val lineRegex = Regex("""\[(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?](.*)""")
@@ -289,5 +328,15 @@ object LrcParser {
             }
         }
         return result.sortedBy { it.timeMs }
+    }
+
+    fun parseOrPlain(raw: String): List<LyricLine> {
+        val timed = parse(raw)
+        if (timed.isNotEmpty()) return timed
+        return raw.lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.startsWith("[") }
+            .map { LyricLine(timeMs = -1L, text = it) }
+            .toList()
     }
 }

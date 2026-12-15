@@ -2,6 +2,7 @@ package com.amptv.plex.data.plex
 
 import okhttp3.ResponseBody
 import retrofit2.http.GET
+import retrofit2.http.Header
 import retrofit2.http.POST
 import retrofit2.http.PUT
 import retrofit2.http.Path
@@ -45,6 +46,20 @@ interface PlexServerApi {
         @Query("type") type: Int,
     ): PlexResponseWrapper
 
+    @GET("library/sections/{sectionId}/firstCharacter/{charKey}")
+    suspend fun getLibraryItemsByFirstChar(
+        @Path("sectionId") sectionId: String,
+        @Path(value = "charKey", encoded = true) charKey: String,
+        @Query("type") type: Int,
+        @Query("sort") sort: String = "titleSort:asc",
+        @Header("X-Plex-Container-Start") startHeader: Int = 0,
+        @Header("X-Plex-Container-Size") sizeHeader: Int = 60,
+        @Query("X-Plex-Container-Start") start: Int = 0,
+        @Query("X-Plex-Container-Size") size: Int = 60,
+        @Query("excludeElements") excludeElements: String = DEFAULT_BROWSE_EXCLUDE_ELEMENTS,
+        @Query("excludeFields") excludeFields: String = DEFAULT_BROWSE_EXCLUDE_FIELDS,
+    ): PlexResponseWrapper
+
     @GET("playlists")
     suspend fun getPlaylists(
         @Query("playlistType") playlistType: String = "audio",
@@ -58,7 +73,7 @@ interface PlexServerApi {
     @GET("library/sections/{sectionId}/{tagType}")
     suspend fun getSectionTags(
         @Path("sectionId") sectionId: String,
-        @Path("tagType") tagType: String, // "mood", "style", "decade", "genre"
+        @Path("tagType") tagType: String,
     ): PlexResponseWrapper
 
     @GET("library/sections/{sectionId}/all")
@@ -66,8 +81,23 @@ interface PlexServerApi {
         @Path("sectionId") sectionId: String,
         @Query("type") type: Int,
         @Query("sort") sort: String = "addedAt:desc",
+        @Header("X-Plex-Container-Start") startHeader: Int = 0,
+        @Header("X-Plex-Container-Size") sizeHeader: Int = 60,
         @Query("X-Plex-Container-Start") start: Int = 0,
+        @Query("X-Plex-Container-Size") size: Int = 60,
+        @Query("excludeElements") excludeElements: String = DEFAULT_BROWSE_EXCLUDE_ELEMENTS,
+        @Query("excludeFields") excludeFields: String = DEFAULT_BROWSE_EXCLUDE_FIELDS,
+    ): PlexResponseWrapper
+
+    @GET("library/sections/{sectionId}/all")
+    suspend fun getArtistAlbumsByQuery(
+        @Path("sectionId") sectionId: String,
+        @Query("type") type: Int = 9,
+        @Query("artist.id") artistId: String,
+        @Query("sort") sort: String = "year:desc",
         @Query("X-Plex-Container-Size") size: Int = 120,
+        @Query("excludeElements") excludeElements: String = DEFAULT_BROWSE_EXCLUDE_ELEMENTS,
+        @Query("excludeFields") excludeFields: String = DEFAULT_BROWSE_EXCLUDE_FIELDS,
     ): PlexResponseWrapper
 
     @GET("library/sections/{sectionId}/all")
@@ -97,10 +127,50 @@ interface PlexServerApi {
         @Query("X-Plex-Container-Size") size: Int = 40,
     ): PlexResponseWrapper
 
+    @GET("library/sections/{sectionId}/all")
+    suspend fun getTracksByGenre(
+        @Path("sectionId") sectionId: String,
+        @Query("type") type: Int = 10,
+        @Query("genre") genre: String,
+        @Query("sort") sort: String = "random",
+        @Query("X-Plex-Container-Size") size: Int = 30,
+    ): PlexResponseWrapper
+
+    @GET("library/sections/{sectionId}/all")
+    suspend fun getRandomTracks(
+        @Path("sectionId") sectionId: String,
+        @Query("type") type: Int = 10,
+        @Query("sort") sort: String = "random",
+        @Query("X-Plex-Container-Size") size: Int = 30,
+    ): PlexResponseWrapper
+
     @GET("library/metadata/{ratingKey}")
     suspend fun getMetadata(
         @Path("ratingKey") ratingKey: String,
         @Query("includeRelated") includeRelated: Int = 1,
+    ): PlexResponseWrapper
+
+    @GET("library/metadata/{ratingKey}")
+    suspend fun getMetadataRich(
+        @Path("ratingKey") ratingKey: String,
+        @Query("includeRelated") includeRelated: Int = 0,
+        @Query("includeReviews") includeReviews: Int = 1,
+    ): PlexResponseWrapper
+
+    @GET("library/sections/{sectionId}/all")
+    suspend fun getFilteredAlbums(
+        @Path("sectionId") sectionId: String,
+        @Query("type") type: Int = 9,
+        @Query("sort") sort: String,
+        @Query("viewCount") viewCount: Int? = null,
+        @Query("year") year: Int? = null,
+        @Query("studio") studio: String? = null,
+        @Header("X-Plex-Container-Start") startHeader: Int = 0,
+        @Header("X-Plex-Container-Size") sizeHeader: Int = 18,
+        @Query("X-Plex-Container-Start") start: Int = 0,
+        @Query("X-Plex-Container-Size") size: Int = 18,
+        @Query("excludeElements") excludeElements: String = DEFAULT_BROWSE_EXCLUDE_ELEMENTS,
+        @Query("excludeFields") excludeFields: String = DEFAULT_BROWSE_EXCLUDE_FIELDS,
     ): PlexResponseWrapper
 
     @GET("library/metadata/{ratingKey}/children")
@@ -124,6 +194,15 @@ interface PlexServerApi {
         @Query("X-Plex-Container-Size") size: Int = 25,
     ): PlexResponseWrapper
 
+    @GET("library/sections/{sectionId}/all")
+    suspend fun getArtistAllTracks(
+        @Path("sectionId") sectionId: String,
+        @Query("type") type: Int = 10,
+        @Query("artist.id") artistId: String,
+        @Query("sort") sort: String = "random",
+        @Query("X-Plex-Container-Size") size: Int = 80,
+    ): PlexResponseWrapper
+
     @GET("hubs/search")
     suspend fun search(
         @Query("query") query: String,
@@ -141,14 +220,35 @@ interface PlexServerApi {
         @Query("includeRelated") includeRelated: Int = 1,
     ): PlexResponseWrapper
 
+    @POST("playlists")
+    suspend fun createPlaylist(
+        @Query("type") type: String = "audio",
+        @Query("smart") smart: Int = 0,
+        @Query("title") title: String,
+        @Query("uri") uri: String,
+    ): PlexResponseWrapper
+
+    @PUT("playlists/{ratingKey}/items")
+    suspend fun addToPlaylist(
+        @Path("ratingKey") playlistRatingKey: String,
+        @Query("uri") uri: String,
+    ): PlexResponseWrapper
+
     @GET
     suspend fun getRawContainer(@Url relativeOrFullUrl: String): PlexResponseWrapper
 
     @GET
     suspend fun getRawText(@Url relativeOrFullUrl: String): ResponseBody
 
-    @PUT(":/rate")
+    @GET(":/rate")
     suspend fun rate(
+        @Query("key") ratingKey: String,
+        @Query("identifier") identifier: String = "com.plexapp.plugins.library",
+        @Query("rating") rating: Float,
+    )
+
+    @PUT(":/rate")
+    suspend fun ratePut(
         @Query("key") ratingKey: String,
         @Query("identifier") identifier: String = "com.plexapp.plugins.library",
         @Query("rating") rating: Float,
@@ -158,8 +258,23 @@ interface PlexServerApi {
     suspend fun reportTimeline(
         @Query("ratingKey") ratingKey: String,
         @Query("key") key: String,
+        @Query("identifier") identifier: String = "com.plexapp.plugins.library",
         @Query("state") state: String,
         @Query("time") timeMs: Long,
         @Query("duration") durationMs: Long,
+        @Query("playbackTime") playbackTimeMs: Long = timeMs,
+        @Query("hasMDE") hasMde: Int = 1,
+        @Header("X-Plex-Session-Identifier") sessionId: String,
     )
+
+    @GET(":/scrobble")
+    suspend fun scrobble(
+        @Query("identifier") identifier: String = "com.plexapp.plugins.library",
+        @Query("key") ratingKey: String,
+    )
+
+    companion object {
+        const val DEFAULT_BROWSE_EXCLUDE_ELEMENTS = "Media,Part,Stream,Related,Guid,Country,Collection,Director,Writer,Role,Similar"
+        const val DEFAULT_BROWSE_EXCLUDE_FIELDS = "summary,tagline,originallyAvailableAt,contentRating,studio"
+    }
 }

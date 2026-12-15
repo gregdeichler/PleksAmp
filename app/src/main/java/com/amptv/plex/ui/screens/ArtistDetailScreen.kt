@@ -1,6 +1,10 @@
 package com.amptv.plex.ui.screens
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -8,19 +12,26 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.QueuePlayNext
 import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -34,50 +45,97 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import com.amptv.plex.audio.DynamicPalette
 import com.amptv.plex.data.local.AmpSession
 import com.amptv.plex.data.plex.PlexMetadata
+import com.amptv.plex.data.repository.ArtistDetailBundle
 import com.amptv.plex.data.repository.PlexRepository
 import com.amptv.plex.ui.components.AmpMediaCard
 import com.amptv.plex.ui.components.AmpPillButton
+import com.amptv.plex.ui.components.MiniEqualizerBars
+import com.amptv.plex.ui.components.formatDurationMs
 import com.amptv.plex.ui.theme.AmpColors
+import com.amptv.plex.ui.theme.PaletteCache
 import kotlinx.coroutines.launch
+
+private enum class DiscographySort(val label: String) {
+    NEWEST("Newest"),
+    OLDEST("Oldest"),
+    AZ("A–Z"),
+}
 
 @Composable
 fun ArtistDetailScreen(
     session: AmpSession,
     artistRatingKey: String,
     repository: PlexRepository,
+    paletteCache: PaletteCache,
+    currentPlayingTrackKey: String?,
+    isPlaying: Boolean,
     onBack: () -> Unit,
     onOpenAlbum: (String) -> Unit,
+    onOpenArtist: (String) -> Unit,
+    onPlayAlbum: (String) -> Unit,
+    onShowAlbumMenu: (PlexMetadata) -> Unit,
     onPlayTracks: (List<PlexMetadata>, Int, Boolean) -> Unit,
+    onPlayNext: (List<PlexMetadata>, String?) -> Unit,
+    onAddToQueue: (List<PlexMetadata>, String?) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val sectionId = session.musicSectionId ?: return
-    var artist by remember { mutableStateOf<PlexMetadata?>(null) }
-    var albums by remember { mutableStateOf<List<PlexMetadata>>(emptyList()) }
+
+    var bundle by remember { mutableStateOf<ArtistDetailBundle?>(null) }
+    var sonicSimilarArtists by remember { mutableStateOf<List<PlexMetadata>>(emptyList()) }
+    var palette by remember { mutableStateOf(DynamicPalette()) }
     var loading by remember { mutableStateOf(true) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var retryTick by remember { mutableIntStateOf(0) }
+    var showAllTopTracks by remember { mutableStateOf(false) }
+    var discographySort by remember { mutableStateOf(DiscographySort.NEWEST) }
 
     LaunchedEffect(artistRatingKey, retryTick) {
         loading = true
         errorMessage = null
-        val result = runCatching { repository.getArtistAlbums(artistRatingKey) }
-        result.onSuccess { pair ->
-            artist = pair.first
-            albums = pair.second
-            if (pair.first == null && pair.second.isEmpty()) {
-                errorMessage = "No albums found for this artist"
+        sonicSimilarArtists = emptyList()
+        val result = runCatching { repository.getArtistDetailBundle(sectionId, artistRatingKey) }
+        result.onSuccess { b ->
+            bundle = b
+            if (b.artist == null && b.albums.isEmpty() && b.topTracks.isEmpty()) {
+                errorMessage = "No music found for this artist"
+            } else {
+                val artUrl = repository.buildThumbUrl(b.artist?.art ?: b.artist?.bestThumb, 480)
+                if (artUrl != null) {
+                    palette = paletteCache.getOrExtract(artUrl)
+                }
             }
         }.onFailure { err ->
             errorMessage = err.message ?: "Unable to load artist"
         }
         loading = false
     }
+
+    // Load sonic similar artists asynchronously only if related hubs were empty
+    LaunchedEffect(artistRatingKey, bundle) {
+        val current = bundle ?: return@LaunchedEffect
+        if (current.similarArtists.isEmpty()) {
+            sonicSimilarArtists = runCatching { repository.getSimilarArtistsSonic(artistRatingKey) }
+                .getOrDefault(emptyList())
+        }
+    }
+
+    val accent by animateColorAsState(palette.accent, tween(600), label = "artistAccent")
+    val primaryGlow by animateColorAsState(palette.primary, tween(600), label = "artistGlow")
 
     if (loading) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -86,11 +144,12 @@ fun ArtistDetailScreen(
         return
     }
 
-    if (errorMessage != null && albums.isEmpty()) {
+    val data = bundle
+    if (errorMessage != null || data == null) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
-                    text = artist?.title ?: "Couldn't load artist",
+                    text = data?.artist?.title ?: "Couldn't load artist",
                     style = MaterialTheme.typography.headlineMedium,
                     color = AmpColors.TextPrimary,
                 )
@@ -119,96 +178,481 @@ fun ArtistDetailScreen(
         return
     }
 
-    Column(
+    val artist = data.artist
+    val topTracks = data.topTracks
+    val displayedTopTracks = remember(topTracks, showAllTopTracks) {
+        topTracks.take(if (showAllTopTracks) 15 else 5)
+    }
+    val sortedAlbums = remember(data.albums, discographySort) {
+        when (discographySort) {
+            DiscographySort.NEWEST -> data.albums.sortedByDescending { it.year ?: 0 }
+            DiscographySort.OLDEST -> data.albums.sortedBy { it.year ?: Int.MAX_VALUE }
+            DiscographySort.AZ -> data.albums.sortedBy { it.title.lowercase() }
+        }
+    }
+    val albumRows = remember(sortedAlbums) { sortedAlbums.chunked(4) }
+    val similarList = remember(data.similarArtists, sonicSimilarArtists) {
+        data.similarArtists.ifEmpty { sonicSimilarArtists }
+    }
+
+    val primaryFocus = remember { FocusRequester() }
+    LaunchedEffect(artistRatingKey) {
+        runCatching { primaryFocus.requestFocus() }
+    }
+
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .padding(top = 28.dp, start = 36.dp, end = 36.dp),
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(primaryGlow.copy(alpha = 0.35f), AmpColors.Obsidian, AmpColors.Obsidian)
+                )
+            ),
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
-            AmpPillButton(
-                label = "Back",
-                icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                onClick = onBack,
-            )
-
-            val portraitUrl = repository.buildThumbUrl(artist?.bestThumb, 200)
-            if (portraitUrl != null) {
-                Surface(
-                    shape = CircleShape,
-                    border = BorderStroke(1.5.dp, AmpColors.Amber.copy(alpha = 0.6f)),
+            item(key = "artist_hero") {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(246.dp),
                 ) {
-                    AsyncImage(
-                        model = portraitUrl,
-                        contentDescription = artist?.title,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.size(58.dp),
+                    val backdropUrl = repository.buildThumbUrl(artist?.art ?: artist?.bestThumb, 960)
+                    if (backdropUrl != null) {
+                        AsyncImage(
+                            model = backdropUrl,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(
+                                        Color(0x9906070A),
+                                        Color(0xCC06070A),
+                                        AmpColors.Obsidian,
+                                    )
+                                )
+                            )
                     )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 28.dp, vertical = 16.dp),
+                        verticalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        AmpPillButton(
+                            label = "Back",
+                            icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                            compact = true,
+                            accentColor = accent,
+                            onClick = onBack,
+                        )
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(20.dp),
+                        ) {
+                            val portraitUrl = repository.buildThumbUrl(artist?.bestThumb, 280)
+                            if (portraitUrl != null) {
+                                Surface(
+                                    modifier = Modifier.size(98.dp),
+                                    shape = CircleShape,
+                                    border = BorderStroke(2.dp, accent.copy(alpha = 0.8f)),
+                                    shadowElevation = 18.dp,
+                                ) {
+                                    AsyncImage(
+                                        model = portraitUrl,
+                                        contentDescription = artist?.title,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                }
+                            }
+
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = artist?.title ?: "Artist",
+                                    style = MaterialTheme.typography.headlineLarge,
+                                    color = AmpColors.TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                val metaLine = listOfNotNull(
+                                    "${data.albums.size} ${if (data.albums.size == 1) "Album" else "Albums"}",
+                                    artist?.genreSummary?.takeIf { it.isNotBlank() },
+                                ).joinToString(" • ")
+                                Text(
+                                    text = metaLine,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = accent,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (!artist?.summary.isNullOrBlank()) {
+                                    Spacer(Modifier.height(3.dp))
+                                    Text(
+                                        text = artist?.summary.orEmpty(),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = AmpColors.TextSecondary,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Spacer(Modifier.height(10.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    AmpPillButton(
+                                        label = "Play Top Tracks",
+                                        icon = Icons.Rounded.PlayArrow,
+                                        compact = true,
+                                        selected = true,
+                                        accentColor = accent,
+                                        modifier = Modifier.focusRequester(primaryFocus),
+                                        onClick = {
+                                            if (topTracks.isNotEmpty()) {
+                                                onPlayTracks(topTracks, 0, false)
+                                            } else {
+                                                scope.launch {
+                                                    val tracks = repository.getArtistAllTracks(sectionId, artistRatingKey)
+                                                    if (tracks.isNotEmpty()) onPlayTracks(tracks, 0, false)
+                                                }
+                                            }
+                                        },
+                                    )
+                                    AmpPillButton(
+                                        label = "Shuffle Artist",
+                                        icon = Icons.Rounded.Shuffle,
+                                        compact = true,
+                                        accentColor = accent,
+                                        onClick = {
+                                            scope.launch {
+                                                val allTracks = repository.getArtistAllTracks(sectionId, artistRatingKey)
+                                                    .ifEmpty { topTracks }
+                                                if (allTracks.isNotEmpty()) onPlayTracks(allTracks, 0, true)
+                                            }
+                                        },
+                                    )
+                                    AmpPillButton(
+                                        label = "Artist Radio",
+                                        icon = Icons.Rounded.Radio,
+                                        compact = true,
+                                        accentColor = accent,
+                                        onClick = {
+                                            scope.launch {
+                                                val seed = topTracks.firstOrNull()
+                                                    ?: repository.getArtistAllTracks(sectionId, artistRatingKey).firstOrNull()
+                                                if (seed != null) {
+                                                    val radio = repository.getTrackRadioWithFallback(sectionId, seed)
+                                                    val combined = (topTracks.take(5) + radio.tracks).distinctBy { it.resolvedRatingKey }
+                                                    if (combined.isNotEmpty()) onPlayTracks(combined, 0, true)
+                                                }
+                                            }
+                                        },
+                                    )
+                                    if (topTracks.isNotEmpty()) {
+                                        AmpPillButton(
+                                            label = "Play Next",
+                                            icon = Icons.Rounded.QueuePlayNext,
+                                            compact = true,
+                                            accentColor = accent,
+                                            onClick = { onPlayNext(topTracks.take(10), artist?.title) },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = artist?.title ?: "Artist",
-                    style = MaterialTheme.typography.headlineLarge,
-                    color = AmpColors.TextPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = "${albums.size} ${if (albums.size == 1) "album" else "albums"}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = AmpColors.TextSecondary,
-                )
-            }
-
-            AmpPillButton(
-                label = "Top Tracks",
-                icon = Icons.Rounded.PlayArrow,
-                selected = true,
-                onClick = {
-                    scope.launch {
-                        val top = repository.getArtistTopTracks(sectionId, artistRatingKey)
-                        if (top.isNotEmpty()) onPlayTracks(top, 0, false)
-                    }
-                },
-            )
-            AmpPillButton(
-                label = "Artist Radio",
-                icon = Icons.Rounded.Radio,
-                onClick = {
-                    scope.launch {
-                        val top = repository.getArtistTopTracks(sectionId, artistRatingKey)
-                        val seed = top.firstOrNull()
-                        if (seed != null) {
-                            val similar = repository.getSonicallySimilarTracks(seed.ratingKey)
-                            onPlayTracks((top.take(5) + similar).distinctBy { it.resolvedRatingKey }, 0, true)
+            if (displayedTopTracks.isNotEmpty()) {
+                item(key = "popular_tracks_header") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 28.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Popular Tracks",
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = AmpColors.TextPrimary,
+                        )
+                        if (topTracks.size > 5) {
+                            AmpPillButton(
+                                label = if (showAllTopTracks) "Show Top 5" else "Show More (${topTracks.size.coerceAtMost(15)})",
+                                compact = true,
+                                accentColor = accent,
+                                onClick = { showAllTopTracks = !showAllTopTracks },
+                            )
                         }
                     }
-                },
-            )
-        }
-        Spacer(Modifier.height(20.dp))
+                }
 
-        LazyVerticalGrid(
-            columns = GridCells.Adaptive(minSize = 172.dp),
-            contentPadding = PaddingValues(bottom = 92.dp, top = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(20.dp),
-            verticalArrangement = Arrangement.spacedBy(24.dp),
+                itemsIndexed(
+                    items = displayedTopTracks,
+                    key = { idx, tr -> "top_trk_${idx}_${tr.resolvedRatingKey}" },
+                ) { idx, track ->
+                    Box(Modifier.padding(horizontal = 28.dp)) {
+                        ArtistTrackRow(
+                            index = idx + 1,
+                            track = track,
+                            thumbUrl = repository.buildThumbUrl(track.bestThumb, 120),
+                            isActive = currentPlayingTrackKey == track.resolvedRatingKey,
+                            isPlaying = isPlaying,
+                            accentColor = accent,
+                            onPlay = { onPlayTracks(topTracks, idx, false) },
+                            onPlayNext = { onPlayNext(listOf(track), null) },
+                            onAddToQueue = { onAddToQueue(listOf(track), null) },
+                        )
+                    }
+                }
+            }
+
+            if (sortedAlbums.isNotEmpty()) {
+                item(key = "discography_header") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 28.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Discography (${sortedAlbums.size})",
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = AmpColors.TextPrimary,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            DiscographySort.entries.forEach { option ->
+                                AmpPillButton(
+                                    label = option.label,
+                                    compact = true,
+                                    selected = discographySort == option,
+                                    accentColor = accent,
+                                    onClick = { discographySort = option },
+                                )
+                            }
+                        }
+                    }
+                }
+
+                itemsIndexed(
+                    items = albumRows,
+                    key = { rowIdx, row -> "disc_row_${discographySort.name}_${rowIdx}_${row.firstOrNull()?.resolvedRatingKey}" },
+                ) { _, rowAlbums ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 28.dp),
+                        horizontalArrangement = Arrangement.spacedBy(18.dp),
+                    ) {
+                        rowAlbums.forEach { album ->
+                            AmpMediaCard(
+                                title = album.title,
+                                subtitle = listOfNotNull(
+                                    album.year?.toString(),
+                                    album.leafCount?.let { "$it tracks" },
+                                ).joinToString(" • "),
+                                imageUrl = repository.buildThumbUrl(album.bestThumb, 260),
+                                cardWidth = 178.dp,
+                                accentColor = accent,
+                                badgeText = album.year?.toString(),
+                                onClick = { onOpenAlbum(album.resolvedRatingKey) },
+                                onQuickPlay = { onPlayAlbum(album.resolvedRatingKey) },
+                                onContextMenu = { onShowAlbumMenu(album) },
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (similarList.isNotEmpty()) {
+                item(key = "similar_artists_section") {
+                    Column {
+                        Text(
+                            text = "Fans Also Like",
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = AmpColors.TextPrimary,
+                            modifier = Modifier.padding(horizontal = 28.dp),
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 28.dp),
+                            horizontalArrangement = Arrangement.spacedBy(18.dp),
+                        ) {
+                            itemsIndexed(
+                                items = similarList,
+                                key = { idx, sim -> "sim_art_${idx}_${sim.resolvedRatingKey}" },
+                            ) { _, sim ->
+                                AmpMediaCard(
+                                    title = sim.title,
+                                    subtitle = sim.genreSummary.ifBlank { "Artist" },
+                                    imageUrl = repository.buildThumbUrl(sim.bestThumb, 240),
+                                    cardWidth = 148.dp,
+                                    circularImage = true,
+                                    accentColor = accent,
+                                    onClick = { onOpenArtist(sim.resolvedRatingKey) },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ArtistTrackRow(
+    index: Int,
+    track: PlexMetadata,
+    thumbUrl: String?,
+    isActive: Boolean,
+    isPlaying: Boolean,
+    accentColor: Color,
+    onPlay: () -> Unit,
+    onPlayNext: () -> Unit,
+    onAddToQueue: () -> Unit,
+) {
+    var rowFocused by remember { mutableStateOf(false) }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Surface(
+            modifier = Modifier
+                .weight(1f)
+                .onFocusChanged { rowFocused = it.isFocused }
+                .clickable(onClick = onPlay),
+            shape = RoundedCornerShape(12.dp),
+            color = when {
+                rowFocused -> AmpColors.SurfaceElevated
+                isActive -> accentColor.copy(alpha = 0.14f)
+                else -> AmpColors.Surface.copy(alpha = 0.55f)
+            },
+            border = when {
+                rowFocused -> BorderStroke(1.5.dp, accentColor)
+                isActive -> BorderStroke(1.dp, accentColor.copy(alpha = 0.45f))
+                else -> BorderStroke(1.dp, AmpColors.DividerSubtle)
+            },
         ) {
-            itemsIndexed(
-                items = albums,
-                key = { idx, album -> "art_alb_${idx}_${album.resolvedRatingKey}_${album.title}" },
-            ) { _, album ->
-                AmpMediaCard(
-                    title = album.title,
-                    subtitle = album.year?.toString().orEmpty(),
-                    imageUrl = repository.buildThumbUrl(album.bestThumb, 220),
-                    onClick = { onOpenAlbum(album.resolvedRatingKey) },
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier.width(28.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    if (isActive && isPlaying) {
+                        MiniEqualizerBars(
+                            isPlaying = true,
+                            color = accentColor,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    } else {
+                        Text(
+                            text = index.toString().padStart(2, '0'),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = if (isActive || rowFocused) accentColor else AmpColors.TextMuted,
+                        )
+                    }
+                }
+                if (thumbUrl != null) {
+                    AsyncImage(
+                        model = thumbUrl,
+                        contentDescription = track.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(RoundedCornerShape(6.dp)),
+                    )
+                    Spacer(Modifier.width(12.dp))
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = track.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = if (isActive) accentColor else AmpColors.TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (!track.parentTitle.isNullOrBlank()) {
+                        Text(
+                            text = track.parentTitle,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = AmpColors.TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                Text(
+                    text = formatDurationMs(track.duration ?: 0L),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (rowFocused) AmpColors.TextPrimary else AmpColors.TextMuted,
                 )
             }
+        }
+
+        ArtistTrackChip(
+            icon = Icons.Rounded.QueuePlayNext,
+            label = "Next",
+            accentColor = accentColor,
+            onClick = onPlayNext,
+        )
+        ArtistTrackChip(
+            icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
+            label = "Queue",
+            accentColor = accentColor,
+            onClick = onAddToQueue,
+        )
+    }
+}
+
+@Composable
+private fun ArtistTrackChip(
+    icon: ImageVector,
+    label: String,
+    accentColor: Color,
+    onClick: () -> Unit,
+) {
+    var focused by remember { mutableStateOf(false) }
+    Surface(
+        modifier = Modifier
+            .onFocusChanged { focused = it.isFocused }
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(10.dp),
+        color = if (focused) accentColor else AmpColors.Surface,
+        border = BorderStroke(1.dp, if (focused) accentColor else AmpColors.Divider),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = if (focused) Color(0xFF121008) else AmpColors.TextSecondary,
+                modifier = Modifier.size(15.dp),
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = if (focused) Color(0xFF121008) else AmpColors.TextSecondary,
+            )
         }
     }
 }
