@@ -106,6 +106,7 @@ fun AmpNavRail(
     selectedTab: NavTab,
     hasActiveTrack: Boolean,
     isPlaying: Boolean,
+    showUpdateDot: Boolean = false,
     accentColor: Color = AmpColors.Amber,
     navFocusRequester: FocusRequester = remember { FocusRequester() },
     onSelectTab: (NavTab) -> Unit,
@@ -208,12 +209,23 @@ fun AmpNavRail(
                                     modifier = Modifier.size(18.dp),
                                 )
                             } else {
-                                Icon(
-                                    imageVector = tab.icon,
-                                    contentDescription = tab.label,
-                                    tint = fgColor,
-                                    modifier = Modifier.size(18.dp),
-                                )
+                                Box {
+                                    Icon(
+                                        imageVector = tab.icon,
+                                        contentDescription = tab.label,
+                                        tint = fgColor,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    if (tab == NavTab.SETTINGS && showUpdateDot) {
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .size(7.dp)
+                                                .clip(CircleShape)
+                                                .background(accentColor),
+                                        )
+                                    }
+                                }
                             }
                             Spacer(Modifier.height(1.dp))
                             Text(
@@ -587,6 +599,8 @@ fun QuickActionDialog(
     onOpenArtist: (String) -> Unit,
     onAddTrackToPlaylist: (PlexMetadata) -> Unit = {},
     onAddAlbumToPlaylist: (String, String?) -> Unit = { _, _ -> },
+    onAddToSonicAdventure: (PlexMetadata) -> Unit = {},
+    onStartArtistMix: (PlexMetadata) -> Unit = {},
 ) {
     val primaryFocus = remember { FocusRequester() }
     LaunchedEffect(target) {
@@ -687,6 +701,12 @@ fun QuickActionDialog(
                                     icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
                                     accentColor = accentColor,
                                     onClick = { onDismiss(); onAddTrackToPlaylist(track) },
+                                )
+                                AmpPillButton(
+                                    label = "Sonic Path",
+                                    icon = Icons.Rounded.Radio,
+                                    accentColor = accentColor,
+                                    onClick = { onDismiss(); onAddToSonicAdventure(track) },
                                 )
                                 if (!track.parentRatingKey.isNullOrBlank()) {
                                     AmpPillButton(
@@ -802,6 +822,18 @@ fun QuickActionDialog(
                             }
                             Spacer(Modifier.height(12.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                AmpPillButton(
+                                    label = "Sonic Path",
+                                    icon = Icons.Rounded.Radio,
+                                    accentColor = accentColor,
+                                    onClick = { onDismiss(); onAddToSonicAdventure(artist) },
+                                )
+                                AmpPillButton(
+                                    label = "Artist Mix",
+                                    icon = Icons.Rounded.Shuffle,
+                                    accentColor = accentColor,
+                                    onClick = { onDismiss(); onStartArtistMix(artist) },
+                                )
                                 AmpPillButton(
                                     label = "View Artist",
                                     icon = Icons.Rounded.Person,

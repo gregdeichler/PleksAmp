@@ -32,10 +32,14 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.amptv.plex.data.local.AmpSession
 import com.amptv.plex.data.plex.PlexHub
@@ -45,20 +49,50 @@ import com.amptv.plex.ui.components.AmpMediaCard
 import com.amptv.plex.ui.components.AmpPillButton
 import com.amptv.plex.ui.theme.AmpColors
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+sealed interface VoiceAction {
+    data class Search(val query: String) : VoiceAction
+    data class Play(val query: String) : VoiceAction
+}
+
+object VoiceCommandParser {
+    private val playPrefixRegex = Regex("""^(?:play|listen to|put on)\s+(.+)$""", RegexOption.IGNORE_CASE)
+
+    fun parse(spoken: String): VoiceAction {
+        val trimmed = spoken.trim()
+        val match = playPrefixRegex.matchEntire(trimmed)
+        return if (match != null) {
+            VoiceAction.Play(match.groupValues[1].trim())
+        } else {
+            VoiceAction.Search(trimmed)
+        }
+    }
+}
 
 @Composable
 fun SearchScreen(
     session: AmpSession,
     repository: PlexRepository,
     accentColor: Color = AmpColors.Amber,
+    triggerVoiceOnEntry: Boolean = false,
+    onVoiceTriggerConsumed: () -> Unit = {},
     onOpenItem: (PlexMetadata) -> Unit,
     onQuickPlayItem: (PlexMetadata) -> Unit,
     onShowItemMenu: (PlexMetadata) -> Unit,
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val sectionId = session.musicSectionId ?: return
     var query by remember { mutableStateOf("") }
     var results by remember { mutableStateOf<List<PlexHub>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
+    var voiceHint by remember { mutableStateOf<String?>(null) }
+    var focusFirstResultAfterVoice by remember { mutableStateOf(false) }
+
+    val voiceBtnFocus = remember { FocusRequester() }
+    val textFieldFocus = remember { FocusRequester() }
+    val firstResultFocus = remember { FocusRequester() }
 
     val voiceLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
@@ -68,8 +102,60 @@ fun SearchScreen(
                 ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
                 ?.firstOrNull()
             if (!spoken.isNullOrBlank()) {
-                query = spoken
+                voiceHint = null
+                when (val parsed = VoiceCommandParser.parse(spoken)) {
+                    is VoiceAction.Search -> {
+                        query = parsed.query
+                        focusFirstResultAfterVoice = true
+                    }
+                    is VoiceAction.Play -> {
+                        query = parsed.query
+                        scope.launch {
+                            searching = true
+                            val hubs = runCatching { repository.search(sectionId, parsed.query) }.getOrDefault(emptyList())
+                            results = hubs
+                            searching = false
+                            val topPlayable = hubs.flatMap { it.items }.firstOrNull {
+                                it.isPlayableTrack || it.type in setOf("album", "artist", "playlist")
+                            }
+                            if (topPlayable != null) {
+                                onQuickPlayItem(topPlayable)
+                            } else {
+                                focusFirstResultAfterVoice = true
+                            }
+                        }
+                    }
+                }
             }
+        }
+    }
+
+    fun launchVoiceRecognizer() {
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "Say an artist, album, track, or 'play …'")
+        }
+        val canResolve = runCatching { intent.resolveActivity(context.packageManager) != null }.getOrDefault(false)
+        if (!canResolve) {
+            voiceHint = "Voice recognizer is unavailable on this TV — type below or use Phone Web Remote"
+            runCatching { textFieldFocus.requestFocus() }
+            return
+        }
+        runCatching { voiceLauncher.launch(intent) }.onFailure {
+            voiceHint = "Could not launch Voice Search — type below or use Phone Web Remote"
+            runCatching { textFieldFocus.requestFocus() }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        // Focus Voice Search pill instead of OutlinedTextField to avoid popping IME keyboard on entry
+        runCatching { voiceBtnFocus.requestFocus() }
+    }
+
+    LaunchedEffect(triggerVoiceOnEntry) {
+        if (triggerVoiceOnEntry) {
+            onVoiceTriggerConsumed()
+            launchVoiceRecognizer()
         }
     }
 
@@ -84,6 +170,11 @@ fun SearchScreen(
         delay(260L)
         results = runCatching { repository.search(sectionId, trimmed) }.getOrDefault(emptyList())
         searching = false
+        if (focusFirstResultAfterVoice && results.isNotEmpty()) {
+            focusFirstResultAfterVoice = false
+            delay(50L)
+            runCatching { firstResultFocus.requestFocus() }
+        }
     }
 
     Column(
@@ -107,17 +198,15 @@ fun SearchScreen(
                     icon = Icons.Rounded.Mic,
                     selected = true,
                     accentColor = accentColor,
-                    onClick = {
-                        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                            putExtra(RecognizerIntent.EXTRA_PROMPT, "Say an artist, album, or track…")
-                        }
-                        runCatching { voiceLauncher.launch(intent) }
-                    },
+                    modifier = Modifier.focusRequester(voiceBtnFocus),
+                    onClick = ::launchVoiceRecognizer,
                 )
                 OutlinedTextField(
                     value = query,
-                    onValueChange = { query = it },
+                    onValueChange = {
+                        focusFirstResultAfterVoice = false
+                        query = it
+                    },
                     placeholder = { Text("Artists, albums, tracks, playlists…", color = AmpColors.TextMuted) },
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
@@ -129,7 +218,9 @@ fun SearchScreen(
                         focusedContainerColor = AmpColors.Surface,
                         unfocusedContainerColor = AmpColors.Surface,
                     ),
-                    modifier = Modifier.fillMaxWidth(0.58f),
+                    modifier = Modifier
+                        .fillMaxWidth(0.58f)
+                        .focusRequester(textFieldFocus),
                 )
                 if (query.isNotEmpty()) {
                     AmpPillButton(
@@ -139,6 +230,14 @@ fun SearchScreen(
                         onClick = { query = "" },
                     )
                 }
+            }
+            if (!voiceHint.isNullOrBlank()) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = voiceHint!!,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = accentColor,
+                )
             }
         }
 
@@ -184,7 +283,7 @@ fun SearchScreen(
                                 itemsIndexed(
                                     items = hub.items,
                                     key = { itemIdx, item -> "srch_h${hubIdx}_i${itemIdx}_${item.resolvedRatingKey}_${item.title}" },
-                                ) { _, item ->
+                                ) { itemIdx, item ->
                                     val supportsMenu = item.type in setOf("album", "artist", "track") || item.isPlayableTrack
                                     AmpMediaCard(
                                         title = item.title,
@@ -193,6 +292,7 @@ fun SearchScreen(
                                         circularImage = item.type == "artist",
                                         accentColor = accentColor,
                                         badgeText = if (item.type == "album") item.year?.toString() else null,
+                                        modifier = if (hubIdx == 0 && itemIdx == 0) Modifier.focusRequester(firstResultFocus) else Modifier,
                                         onClick = { onOpenItem(item) },
                                         onQuickPlay = if (supportsMenu) ({ onQuickPlayItem(item) }) else null,
                                         onContextMenu = if (supportsMenu) ({ onShowItemMenu(item) }) else null,

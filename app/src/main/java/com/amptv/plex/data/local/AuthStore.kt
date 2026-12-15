@@ -3,6 +3,7 @@ package com.amptv.plex.data.local
 import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -11,6 +12,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import java.util.UUID
+import kotlin.random.Random
 
 private val Context.ampDataStore by preferencesDataStore(name = "amptv_prefs")
 
@@ -57,6 +59,31 @@ enum class EqPreset(
     CUSTOM("Custom 10-Band", listOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f)),
 }
 
+enum class CrossfadeOption(val seconds: Int, val label: String) {
+    OFF(0, "Off (Gapless)"),
+    AUTO_RAMP(-1, "Auto Ramp"),
+    SEC_2(2, "2s"),
+    SEC_4(4, "4s"),
+    SEC_6(6, "6s"),
+    SEC_8(8, "8s"),
+    SEC_12(12, "12s");
+
+    fun next(): CrossfadeOption = when (this) {
+        OFF -> AUTO_RAMP
+        AUTO_RAMP -> SEC_2
+        SEC_2 -> SEC_4
+        SEC_4 -> SEC_6
+        SEC_6 -> SEC_8
+        SEC_8 -> SEC_12
+        SEC_12 -> OFF
+    }
+
+    companion object {
+        fun fromSeconds(seconds: Int): CrossfadeOption =
+            entries.firstOrNull { it.seconds == seconds } ?: AUTO_RAMP
+    }
+}
+
 data class AmpSession(
     val clientId: String,
     val authToken: String?,
@@ -79,6 +106,32 @@ data class AmpSession(
     val savedQueueIndex: Int = 0,
     val savedQueuePositionMs: Long = 0L,
     val savedDjMode: DjMode = DjMode.OFF,
+    // v3.2.0 DSP & Playback
+    val replayGainPreampDb: Float = 0f,
+    val stereoBalance: Float = 0f,
+    val monoDownmixEnabled: Boolean = false,
+    val crossfadeOption: CrossfadeOption = CrossfadeOption.AUTO_RAMP,
+    val playbackSpeed: Float = 1.0f,
+    // v3.2.0 LAN, Companion & Multi-Box Sync (OFF by default)
+    val lanServerEnabled: Boolean = false,
+    val plexCompanionEnabled: Boolean = false,
+    val partyJukeboxEnabled: Boolean = false,
+    val partyPin: String = "4821",
+    val lanDeviceName: String = "PleksAmp TV",
+    val syncAvrOffsetMs: Int = 0,
+    // v3.2.0 Scrobbling
+    val listenBrainzEnabled: Boolean = false,
+    val listenBrainzToken: String = "",
+    val listenBrainzUsername: String = "",
+    val lastFmEnabled: Boolean = false,
+    val lastFmApiKey: String = "",
+    val lastFmApiSecret: String = "",
+    val lastFmSessionKey: String = "",
+    val lastFmUsername: String = "",
+    // v3.2.0 GitHub Auto-Updater
+    val lastUpdateCheckMs: Long = 0L,
+    val dismissedUpdateVersion: String = "",
+    val updateCheckOnLaunch: Boolean = true,
 ) {
     val isConfigured: Boolean
         get() = !serverUrl.isNullOrBlank() && !serverToken.isNullOrBlank() && !musicSectionId.isNullOrBlank()
@@ -110,6 +163,30 @@ class AuthStore(private val context: Context) {
         val SAVED_QUEUE_INDEX = intPreferencesKey("saved_queue_index")
         val SAVED_QUEUE_POS_MS = longPreferencesKey("saved_queue_pos_ms")
         val SAVED_DJ_MODE = stringPreferencesKey("saved_dj_mode")
+
+        // v3.2.0
+        val RG_PREAMP_DB = floatPreferencesKey("rg_preamp_db")
+        val STEREO_BALANCE = floatPreferencesKey("stereo_balance")
+        val MONO_DOWNMIX = booleanPreferencesKey("mono_downmix")
+        val CROSSFADE_SECONDS = intPreferencesKey("crossfade_seconds")
+        val PLAYBACK_SPEED = floatPreferencesKey("playback_speed")
+        val LAN_SERVER_ENABLED = booleanPreferencesKey("lan_server_enabled")
+        val PLEX_COMPANION_ENABLED = booleanPreferencesKey("plex_companion_enabled")
+        val PARTY_JUKEBOX_ENABLED = booleanPreferencesKey("party_jukebox_enabled")
+        val PARTY_PIN = stringPreferencesKey("party_pin")
+        val LAN_DEVICE_NAME = stringPreferencesKey("lan_device_name")
+        val SYNC_AVR_OFFSET_MS = intPreferencesKey("sync_avr_offset_ms")
+        val LB_ENABLED = booleanPreferencesKey("listenbrainz_enabled")
+        val LB_TOKEN = stringPreferencesKey("listenbrainz_token")
+        val LB_USER = stringPreferencesKey("listenbrainz_user")
+        val LFM_ENABLED = booleanPreferencesKey("lastfm_enabled")
+        val LFM_API_KEY = stringPreferencesKey("lastfm_api_key")
+        val LFM_API_SECRET = stringPreferencesKey("lastfm_api_secret")
+        val LFM_SESSION_KEY = stringPreferencesKey("lastfm_session_key")
+        val LFM_USER = stringPreferencesKey("lastfm_user")
+        val LAST_UPDATE_CHECK_MS = longPreferencesKey("last_update_check_ms")
+        val DISMISSED_UPDATE_VERSION = stringPreferencesKey("dismissed_update_version")
+        val UPDATE_CHECK_ON_LAUNCH = booleanPreferencesKey("update_check_on_launch")
     }
 
     val sessionFlow: Flow<AmpSession> = context.ampDataStore.data.map { prefs ->
@@ -124,6 +201,9 @@ class AuthStore(private val context: Context) {
             ?: List(10) { 0f }
         val savedDj = prefs[Keys.SAVED_DJ_MODE]?.let { runCatching { DjMode.valueOf(it) }.getOrNull() }
             ?: DjMode.OFF
+        val legacySweetFades = prefs[Keys.SWEET_FADES] ?: true
+        val crossfadeOpt = prefs[Keys.CROSSFADE_SECONDS]?.let { CrossfadeOption.fromSeconds(it) }
+            ?: if (legacySweetFades) CrossfadeOption.AUTO_RAMP else CrossfadeOption.OFF
         AmpSession(
             clientId = prefs[Keys.CLIENT_ID] ?: "",
             authToken = prefs[Keys.AUTH_TOKEN],
@@ -137,7 +217,7 @@ class AuthStore(private val context: Context) {
             musicSectionTitle = prefs[Keys.MUSIC_SECTION_TITLE],
             isLocalConnection = prefs[Keys.IS_LOCAL] ?: false,
             loudnessLevelingEnabled = prefs[Keys.LOUDNESS_LEVELING] ?: true,
-            sweetFadesEnabled = prefs[Keys.SWEET_FADES] ?: true,
+            sweetFadesEnabled = crossfadeOpt != CrossfadeOption.OFF,
             ambientModeEnabled = prefs[Keys.AMBIENT_MODE] ?: true,
             visualizerMode = viz,
             pureDirectEnabled = prefs[Keys.PURE_DIRECT] ?: false,
@@ -146,6 +226,28 @@ class AuthStore(private val context: Context) {
             savedQueueIndex = prefs[Keys.SAVED_QUEUE_INDEX] ?: 0,
             savedQueuePositionMs = prefs[Keys.SAVED_QUEUE_POS_MS] ?: 0L,
             savedDjMode = savedDj,
+            replayGainPreampDb = (prefs[Keys.RG_PREAMP_DB] ?: 0f).coerceIn(-6f, 6f),
+            stereoBalance = (prefs[Keys.STEREO_BALANCE] ?: 0f).coerceIn(-1f, 1f),
+            monoDownmixEnabled = prefs[Keys.MONO_DOWNMIX] ?: false,
+            crossfadeOption = crossfadeOpt,
+            playbackSpeed = (prefs[Keys.PLAYBACK_SPEED] ?: 1.0f).coerceIn(0.5f, 2.0f),
+            lanServerEnabled = prefs[Keys.LAN_SERVER_ENABLED] ?: false,
+            plexCompanionEnabled = prefs[Keys.PLEX_COMPANION_ENABLED] ?: false,
+            partyJukeboxEnabled = prefs[Keys.PARTY_JUKEBOX_ENABLED] ?: false,
+            partyPin = prefs[Keys.PARTY_PIN]?.takeIf { it.length == 4 } ?: "4821",
+            lanDeviceName = prefs[Keys.LAN_DEVICE_NAME]?.ifBlank { "PleksAmp TV" } ?: "PleksAmp TV",
+            syncAvrOffsetMs = (prefs[Keys.SYNC_AVR_OFFSET_MS] ?: 0).coerceIn(-300, 300),
+            listenBrainzEnabled = prefs[Keys.LB_ENABLED] ?: false,
+            listenBrainzToken = prefs[Keys.LB_TOKEN] ?: "",
+            listenBrainzUsername = prefs[Keys.LB_USER] ?: "",
+            lastFmEnabled = prefs[Keys.LFM_ENABLED] ?: false,
+            lastFmApiKey = prefs[Keys.LFM_API_KEY] ?: "",
+            lastFmApiSecret = prefs[Keys.LFM_API_SECRET] ?: "",
+            lastFmSessionKey = prefs[Keys.LFM_SESSION_KEY] ?: "",
+            lastFmUsername = prefs[Keys.LFM_USER] ?: "",
+            lastUpdateCheckMs = prefs[Keys.LAST_UPDATE_CHECK_MS] ?: 0L,
+            dismissedUpdateVersion = prefs[Keys.DISMISSED_UPDATE_VERSION] ?: "",
+            updateCheckOnLaunch = prefs[Keys.UPDATE_CHECK_ON_LAUNCH] ?: true,
         )
     }
 
@@ -193,7 +295,31 @@ class AuthStore(private val context: Context) {
     }
 
     suspend fun setSweetFades(enabled: Boolean) {
-        context.ampDataStore.edit { it[Keys.SWEET_FADES] = enabled }
+        val opt = if (enabled) CrossfadeOption.AUTO_RAMP else CrossfadeOption.OFF
+        setCrossfadeOption(opt)
+    }
+
+    suspend fun setCrossfadeOption(option: CrossfadeOption) {
+        context.ampDataStore.edit {
+            it[Keys.CROSSFADE_SECONDS] = option.seconds
+            it[Keys.SWEET_FADES] = option != CrossfadeOption.OFF
+        }
+    }
+
+    suspend fun setReplayGainPreampDb(db: Float) {
+        context.ampDataStore.edit { it[Keys.RG_PREAMP_DB] = db.coerceIn(-6f, 6f) }
+    }
+
+    suspend fun setStereoBalance(balance: Float) {
+        context.ampDataStore.edit { it[Keys.STEREO_BALANCE] = balance.coerceIn(-1f, 1f) }
+    }
+
+    suspend fun setMonoDownmix(enabled: Boolean) {
+        context.ampDataStore.edit { it[Keys.MONO_DOWNMIX] = enabled }
+    }
+
+    suspend fun setPlaybackSpeed(speed: Float) {
+        context.ampDataStore.edit { it[Keys.PLAYBACK_SPEED] = speed.coerceIn(0.5f, 2.0f) }
     }
 
     suspend fun setAmbientMode(enabled: Boolean) {
@@ -221,6 +347,90 @@ class AuthStore(private val context: Context) {
         }
     }
 
+    suspend fun setLanServerEnabled(enabled: Boolean) {
+        context.ampDataStore.edit {
+            it[Keys.LAN_SERVER_ENABLED] = enabled
+            if (it[Keys.PARTY_PIN].isNullOrBlank()) {
+                it[Keys.PARTY_PIN] = "%04d".format(Random.nextInt(1000, 10000))
+            }
+        }
+    }
+
+    suspend fun setPlexCompanionEnabled(enabled: Boolean) {
+        context.ampDataStore.edit { it[Keys.PLEX_COMPANION_ENABLED] = enabled }
+    }
+
+    suspend fun setPartyJukeboxEnabled(enabled: Boolean) {
+        context.ampDataStore.edit { it[Keys.PARTY_JUKEBOX_ENABLED] = enabled }
+    }
+
+    suspend fun rotatePartyPin(): String {
+        val nextPin = "%04d".format(Random.nextInt(1000, 10000))
+        context.ampDataStore.edit { it[Keys.PARTY_PIN] = nextPin }
+        return nextPin
+    }
+
+    suspend fun setLanDeviceName(name: String) {
+        val cleaned = name.trim().ifBlank { "PleksAmp TV" }
+        context.ampDataStore.edit { it[Keys.LAN_DEVICE_NAME] = cleaned }
+    }
+
+    suspend fun setSyncAvrOffsetMs(offsetMs: Int) {
+        context.ampDataStore.edit { it[Keys.SYNC_AVR_OFFSET_MS] = offsetMs.coerceIn(-300, 300) }
+    }
+
+    suspend fun saveListenBrainzConfig(enabled: Boolean, token: String, username: String = "") {
+        context.ampDataStore.edit {
+            it[Keys.LB_ENABLED] = enabled
+            it[Keys.LB_TOKEN] = token.trim()
+            if (username.isNotBlank()) it[Keys.LB_USER] = username.trim()
+        }
+    }
+
+    suspend fun saveLastFmConfig(
+        enabled: Boolean,
+        apiKey: String = "",
+        apiSecret: String = "",
+        sessionKey: String = "",
+        username: String = "",
+    ) {
+        context.ampDataStore.edit {
+            it[Keys.LFM_ENABLED] = enabled
+            if (apiKey.isNotBlank()) it[Keys.LFM_API_KEY] = apiKey.trim()
+            if (apiSecret.isNotBlank()) it[Keys.LFM_API_SECRET] = apiSecret.trim()
+            if (sessionKey.isNotBlank()) it[Keys.LFM_SESSION_KEY] = sessionKey.trim()
+            if (username.isNotBlank()) it[Keys.LFM_USER] = username.trim()
+        }
+    }
+
+    suspend fun clearLastFmSession() {
+        context.ampDataStore.edit {
+            it[Keys.LFM_ENABLED] = false
+            it.remove(Keys.LFM_SESSION_KEY)
+            it.remove(Keys.LFM_USER)
+        }
+    }
+
+    suspend fun clearListenBrainzSession() {
+        context.ampDataStore.edit {
+            it[Keys.LB_ENABLED] = false
+            it.remove(Keys.LB_TOKEN)
+            it.remove(Keys.LB_USER)
+        }
+    }
+
+    suspend fun setLastUpdateCheckMs(ms: Long) {
+        context.ampDataStore.edit { it[Keys.LAST_UPDATE_CHECK_MS] = ms }
+    }
+
+    suspend fun setDismissedUpdateVersion(version: String) {
+        context.ampDataStore.edit { it[Keys.DISMISSED_UPDATE_VERSION] = version }
+    }
+
+    suspend fun setUpdateCheckOnLaunch(enabled: Boolean) {
+        context.ampDataStore.edit { it[Keys.UPDATE_CHECK_ON_LAUNCH] = enabled }
+    }
+
     suspend fun savePlaybackCursor(index: Int, positionMs: Long, djMode: DjMode) {
         context.ampDataStore.edit {
             it[Keys.SAVED_QUEUE_INDEX] = index.coerceAtLeast(0)
@@ -239,9 +449,20 @@ class AuthStore(private val context: Context) {
 
     suspend fun signOut() {
         context.ampDataStore.edit {
-            val clientId = it[Keys.CLIENT_ID]
-            it.clear()
-            if (clientId != null) it[Keys.CLIENT_ID] = clientId
+            // Preserve local audio DSP, LAN, Scrobbling, and Updater settings across Plex sign-out
+            it.remove(Keys.AUTH_TOKEN)
+            it.remove(Keys.USER_NAME)
+            it.remove(Keys.USER_THUMB)
+            it.remove(Keys.SERVER_URL)
+            it.remove(Keys.SERVER_TOKEN)
+            it.remove(Keys.SERVER_NAME)
+            it.remove(Keys.MACHINE_ID)
+            it.remove(Keys.MUSIC_SECTION_ID)
+            it.remove(Keys.MUSIC_SECTION_TITLE)
+            it.remove(Keys.IS_LOCAL)
+            it.remove(Keys.SAVED_QUEUE_INDEX)
+            it.remove(Keys.SAVED_QUEUE_POS_MS)
+            it.remove(Keys.SAVED_DJ_MODE)
         }
     }
 }

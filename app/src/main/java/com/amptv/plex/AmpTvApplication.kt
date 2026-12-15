@@ -10,7 +10,13 @@ import com.amptv.plex.audio.PlaybackController
 import com.amptv.plex.data.local.AmpDatabase
 import com.amptv.plex.data.local.AuthStore
 import com.amptv.plex.data.repository.PlexRepository
+import com.amptv.plex.discovery.ArtistMixBuilder
+import com.amptv.plex.discovery.ReplayStatsEngine
+import com.amptv.plex.discovery.SonicAdventureEngine
+import com.amptv.plex.lan.LanServiceManager
+import com.amptv.plex.scrobble.ScrobbleManager
 import com.amptv.plex.ui.theme.PaletteCache
+import com.amptv.plex.update.GitHubUpdateManager
 import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import okio.Path.Companion.toOkioPath
@@ -27,6 +33,8 @@ class AmpTvApplication : Application() {
         private set
     lateinit var streamOkHttpClient: OkHttpClient
         private set
+    lateinit var updateOkHttpClient: OkHttpClient
+        private set
     lateinit var imageLoader: ImageLoader
         private set
     lateinit var paletteCache: PaletteCache
@@ -39,12 +47,23 @@ class AmpTvApplication : Application() {
         private set
     lateinit var playbackController: PlaybackController
         private set
+    lateinit var sonicAdventureEngine: SonicAdventureEngine
+        private set
+    lateinit var artistMixBuilder: ArtistMixBuilder
+        private set
+    lateinit var replayStatsEngine: ReplayStatsEngine
+        private set
+    lateinit var scrobbleManager: ScrobbleManager
+        private set
+    lateinit var githubUpdateManager: GitHubUpdateManager
+        private set
+    lateinit var lanServiceManager: LanServiceManager
+        private set
 
     override fun onCreate() {
         super.onCreate()
         installCrashRecorder()
 
-        // Dedicated dispatcher for Plex JSON API calls so artwork transcodes NEVER starve library browsing
         val apiDispatcher = Dispatcher().apply {
             maxRequests = 32
             maxRequestsPerHost = 12
@@ -56,7 +75,6 @@ class AmpTvApplication : Application() {
             .readTimeout(30, TimeUnit.SECONDS)
             .build()
 
-        // Separate dispatcher for Coil image transcodes tuned for 2GB+ Google TV boxes
         val imageDispatcher = Dispatcher().apply {
             maxRequests = 20
             maxRequestsPerHost = 6
@@ -67,7 +85,6 @@ class AmpTvApplication : Application() {
             .readTimeout(15, TimeUnit.SECONDS)
             .build()
 
-        // Isolated dispatcher for lossless audio streams so browsing never interrupts playback buffering
         val streamDispatcher = Dispatcher().apply {
             maxRequests = 16
             maxRequestsPerHost = 8
@@ -77,6 +94,11 @@ class AmpTvApplication : Application() {
             .retryOnConnectionFailure(true)
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
+            .build()
+
+        updateOkHttpClient = apiOkHttpClient.newBuilder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
             .build()
 
         imageLoader = ImageLoader.Builder(this)
@@ -102,11 +124,28 @@ class AmpTvApplication : Application() {
             this,
             AmpDatabase::class.java,
             "amptv_cache.db",
-        ).fallbackToDestructiveMigration().build()
+        )
+            .addMigrations(AmpDatabase.MIGRATION_2_3)
+            .fallbackToDestructiveMigrationOnDowngrade()
+            .build()
 
         authStore = AuthStore(this)
         repository = PlexRepository(authStore, database, apiOkHttpClient)
         playbackController = PlaybackController(this, repository, paletteCache)
+
+        sonicAdventureEngine = SonicAdventureEngine(repository)
+        artistMixBuilder = ArtistMixBuilder(repository)
+        replayStatsEngine = ReplayStatsEngine(repository)
+        scrobbleManager = ScrobbleManager(repository, playbackController, apiOkHttpClient)
+        githubUpdateManager = GitHubUpdateManager(this, authStore, updateOkHttpClient)
+        lanServiceManager = LanServiceManager(
+            context = this,
+            repository = repository,
+            playbackController = playbackController,
+            scrobbleManager = scrobbleManager,
+            imageHttpClient = imageOkHttpClient,
+            apiHttpClient = apiOkHttpClient,
+        )
     }
 
     private fun installCrashRecorder() {

@@ -38,6 +38,11 @@ data class AudioTelemetry(
     val pureDirectActive: Boolean = false,
     val hardwareDirectSupported: Boolean = false,
     val eqLabel: String = "Reference Flat",
+    val preampDb: Float = 0f,
+    val stereoBalance: Float = 0f,
+    val monoDownmix: Boolean = false,
+    val playbackSpeed: Float = 1.0f,
+    val crossfadeLabel: String = "Auto Ramp",
 )
 
 /**

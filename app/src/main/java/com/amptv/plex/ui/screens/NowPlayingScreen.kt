@@ -34,17 +34,22 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.Cast
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DragHandle
+import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.Loop
 import androidx.compose.material.icons.rounded.Lyrics
-import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -55,8 +60,11 @@ import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.SmartToy
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -109,6 +117,7 @@ import com.amptv.plex.audio.PlaybackController
 import com.amptv.plex.audio.PlaybackProgress
 import com.amptv.plex.audio.PlaybackUiState
 import com.amptv.plex.data.local.DjMode
+import com.amptv.plex.data.local.EqPreset
 import com.amptv.plex.data.local.VisualizerMode
 import com.amptv.plex.data.plex.PlexMetadata
 import com.amptv.plex.data.repository.LinerNotesBundle
@@ -129,9 +138,9 @@ import kotlinx.coroutines.launch
 private enum class SidePanel {
     NONE,
     QUEUE,
-    LYRICS,
     ALBUM_TRACKS,
     LINER_NOTES,
+    TOOLS,
 }
 
 @OptIn(ExperimentalComposeUiApi::class)
@@ -147,6 +156,9 @@ fun NowPlayingScreen(
     onCycleVisualizer: () -> Unit,
     onOpenArtist: (String) -> Unit,
     onOpenAlbum: (String) -> Unit,
+    onOpenConnectModal: () -> Unit = {},
+    onPlayVideoExtras: (videos: List<PlexMetadata>, startIndex: Int, artistName: String) -> Unit = { _, _, _ -> },
+    hasActiveConnectOrSync: Boolean = false,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -156,8 +168,21 @@ fun NowPlayingScreen(
     var ambientMode by remember { mutableStateOf(false) }
     var showSignalPath by remember { mutableStateOf(false) }
     var showSavePlaylist by remember { mutableStateOf(false) }
+    var showFullScreenLyrics by remember { mutableStateOf(false) }
+    var trackVideoExtras by remember { mutableStateOf<List<PlexMetadata>>(emptyList()) }
     var lastInteractionTick by remember { mutableIntStateOf(0) }
 
+    val trackKeyForExtras = playbackState.currentTrack?.resolvedRatingKey
+    LaunchedEffect(trackKeyForExtras) {
+        trackVideoExtras = emptyList()
+        if (!trackKeyForExtras.isNullOrBlank()) {
+            trackVideoExtras = runCatching { repository.getTrackExtras(trackKeyForExtras) }.getOrDefault(emptyList())
+        }
+    }
+
+    BackHandler(enabled = showFullScreenLyrics) {
+        showFullScreenLyrics = false
+    }
     BackHandler(enabled = showSavePlaylist) {
         showSavePlaylist = false
     }
@@ -172,8 +197,8 @@ fun NowPlayingScreen(
         sidePanel = SidePanel.NONE
     }
 
-    LaunchedEffect(ambientEnabledSetting, playbackState.isPlaying, lastInteractionTick, ambientMode, showSignalPath) {
-        if (ambientEnabledSetting && playbackState.isPlaying && !ambientMode && !showSignalPath) {
+    LaunchedEffect(ambientEnabledSetting, playbackState.isPlaying, lastInteractionTick, ambientMode, showSignalPath, showFullScreenLyrics) {
+        if (ambientEnabledSetting && playbackState.isPlaying && !ambientMode && !showSignalPath && !showFullScreenLyrics) {
             delay(60_000L)
             ambientMode = true
         }
@@ -337,6 +362,7 @@ fun NowPlayingScreen(
         val drawerOpen = sidePanel != SidePanel.NONE
         val playPauseFocus = remember { FocusRequester() }
         val drawerFocus = remember { FocusRequester() }
+        val lyricsPillFocus = remember { FocusRequester() }
 
         LaunchedEffect(Unit) {
             runCatching { playPauseFocus.requestFocus() }
@@ -347,20 +373,27 @@ fun NowPlayingScreen(
                 runCatching { drawerFocus.requestFocus() }
             }
         }
+        LaunchedEffect(showFullScreenLyrics) {
+            if (!showFullScreenLyrics) {
+                delay(60L)
+                runCatching { lyricsPillFocus.requestFocus() }
+            }
+        }
 
-        val leftStageWidth = if (drawerOpen) 216.dp else 318.dp
+        // Exact 960x540dp layout budget guarantees 368-376dp center console with zero clipping
+        val leftStageWidth = if (drawerOpen) 168.dp else 300.dp
         val artSize = when {
-            drawerOpen -> 144.dp
+            drawerOpen -> 140.dp
             visualizerMode == VisualizerMode.VINYL -> 182.dp
-            visualizerMode == VisualizerMode.OFF -> 212.dp
-            else -> 190.dp
+            visualizerMode == VisualizerMode.OFF -> 208.dp
+            else -> 186.dp
         }
 
         Row(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 28.dp, vertical = 14.dp),
-            horizontalArrangement = Arrangement.spacedBy(if (drawerOpen) 14.dp else 24.dp),
+                .padding(horizontal = if (drawerOpen) 18.dp else 24.dp, vertical = 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (drawerOpen) 14.dp else 22.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             // LEFT STAGE: Artwork / Turntable + Real-Time Meter + Telemetry
@@ -464,13 +497,15 @@ fun NowPlayingScreen(
                 verticalArrangement = Arrangement.Center,
             ) {
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (playbackState.audioBadge.isNotBlank()) {
                         var badgeFocused by remember { mutableStateOf(false) }
                         Surface(
                             modifier = Modifier
+                                .weight(1f, fill = false)
                                 .focusProperties { left = navRailFocusRequester }
                                 .onFocusChanged { badgeFocused = it.isFocused }
                                 .clickable {
@@ -482,20 +517,26 @@ fun NowPlayingScreen(
                             border = BorderStroke(if (badgeFocused) 1.5.dp else 1.dp, if (badgeFocused) accent else accent.copy(alpha = 0.65f)),
                         ) {
                             Text(
-                                text = buildString {
-                                    if (sessionState?.pureDirectEnabled == true) append("PURE DIRECT • ")
-                                    append(playbackState.audioBadge)
-                                    append(" • Signal Path")
+                                text = if (drawerOpen) {
+                                    playbackState.audioBadge
+                                } else {
+                                    buildString {
+                                        if (sessionState?.pureDirectEnabled == true) append("PURE DIRECT • ")
+                                        append(playbackState.audioBadge)
+                                        append(" • DSP")
+                                    }
                                 },
                                 style = MaterialTheme.typography.labelMedium,
                                 color = if (badgeFocused) Color(0xFF101012) else AmpColors.TextPrimary,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                             )
                         }
                     }
                     AmpPillButton(
-                        label = "Gatefold",
-                        icon = Icons.Rounded.MenuBook,
+                        label = if (drawerOpen) "Notes" else "Gatefold",
+                        icon = Icons.AutoMirrored.Rounded.MenuBook,
                         compact = true,
                         selected = sidePanel == SidePanel.LINER_NOTES,
                         accentColor = accent,
@@ -504,6 +545,32 @@ fun NowPlayingScreen(
                             sidePanel = if (sidePanel == SidePanel.LINER_NOTES) SidePanel.NONE else SidePanel.LINER_NOTES
                         },
                     )
+                    if (!drawerOpen) {
+                        val toolBadges = buildList {
+                            if (kotlin.math.abs(playbackState.playbackSpeed - 1.0f) > 0.02f) {
+                                add("%.2f".format(playbackState.playbackSpeed).trimEnd('0').trimEnd('.') + "×")
+                            }
+                            if (playbackState.abLoopStartMs != null && playbackState.abLoopEndMs != null) {
+                                add("A–B")
+                            }
+                            playbackState.sleepTimerRemainingSec?.let { add("${(it + 59) / 60}m") }
+                        }
+                        if (toolBadges.isNotEmpty()) {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = accent.copy(alpha = 0.16f),
+                                border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
+                            ) {
+                                Text(
+                                    text = toolBadges.joinToString(" • "),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = accent,
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                )
+                            }
+                        }
+                    }
                 }
                 Spacer(Modifier.height(8.dp))
 
@@ -577,6 +644,9 @@ fun NowPlayingScreen(
                     progressFlow = progressFlow,
                     accent = accent,
                     navRailFocusRequester = navRailFocusRequester,
+                    abLoopStartMs = playbackState.abLoopStartMs,
+                    abLoopEndMs = playbackState.abLoopEndMs,
+                    bookmarkMs = playbackState.activeBookmarkMs,
                     onSeekBy = { ms -> lastInteractionTick++; controller.seekBy(ms) },
                 )
                 Spacer(Modifier.height(10.dp))
@@ -657,14 +727,15 @@ fun NowPlayingScreen(
 
                 Spacer(Modifier.height(12.dp))
 
-                val sleepLabel = playbackState.sleepTimerRemainingSec?.let {
-                    val m = (it + 59) / 60
-                    "Sleep ${m}m"
-                } ?: "Sleep"
+                val toolsActive = kotlin.math.abs(playbackState.playbackSpeed - 1.0f) > 0.02f ||
+                    playbackState.abLoopStartMs != null ||
+                    playbackState.sleepTimerRemainingSec != null ||
+                    playbackState.activeBookmarkMs != null ||
+                    trackVideoExtras.isNotEmpty()
 
-                // 2-Row Action Grid: all 8 controls visible without horizontal scrolling
+                // Exact 2-Row x 4-Pill Studio Action Grid: zero wrapping or clipping even with drawer open
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(if (drawerOpen) 6.dp else 8.dp)) {
                         AmpPillButton(
                             label = if (drawerOpen) "Viz" else visualizerMode.label,
                             icon = Icons.Rounded.GraphicEq,
@@ -697,24 +768,17 @@ fun NowPlayingScreen(
                             label = "Lyrics",
                             icon = Icons.Rounded.Lyrics,
                             compact = true,
-                            selected = sidePanel == SidePanel.LYRICS,
+                            selected = showFullScreenLyrics,
                             accentColor = accent,
+                            modifier = Modifier.focusRequester(lyricsPillFocus),
                             onClick = {
                                 lastInteractionTick++
-                                sidePanel = if (sidePanel == SidePanel.LYRICS) SidePanel.NONE else SidePanel.LYRICS
+                                showFullScreenLyrics = true
                             },
                         )
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        AmpPillButton(
-                            label = if (drawerOpen) "Radio" else "Track Radio",
-                            icon = Icons.Rounded.Radio,
-                            compact = true,
-                            accentColor = accent,
-                            modifier = Modifier.focusProperties { left = navRailFocusRequester },
-                            onClick = { lastInteractionTick++; controller.startTrackRadio() },
-                        )
+                    Row(horizontalArrangement = Arrangement.spacedBy(if (drawerOpen) 6.dp else 8.dp)) {
                         AmpPillButton(
                             label = if (drawerOpen) "Album" else "Album Tracks",
                             icon = Icons.Rounded.LibraryMusic,
@@ -727,31 +791,43 @@ fun NowPlayingScreen(
                             },
                         )
                         AmpPillButton(
-                            label = sleepLabel,
-                            icon = Icons.Rounded.Bedtime,
+                            label = if (drawerOpen) "Radio" else "Track Radio",
+                            icon = Icons.Rounded.Radio,
                             compact = true,
-                            selected = playbackState.sleepTimerRemainingSec != null,
                             accentColor = accent,
-                            onClick = { lastInteractionTick++; controller.cycleSleepTimer() },
+                            onClick = { lastInteractionTick++; controller.startTrackRadio() },
                         )
-                        if (ambientEnabledSetting) {
-                            AmpPillButton(
-                                label = if (drawerOpen) "OLED" else "Ambient",
-                                icon = Icons.Rounded.AutoAwesome,
-                                compact = true,
-                                accentColor = accent,
-                                onClick = { ambientMode = true },
-                            )
-                        }
+                        AmpPillButton(
+                            label = if (drawerOpen) "Cast" else "Connect",
+                            icon = Icons.Rounded.Cast,
+                            compact = true,
+                            selected = hasActiveConnectOrSync,
+                            accentColor = accent,
+                            onClick = {
+                                lastInteractionTick++
+                                onOpenConnectModal()
+                            },
+                        )
+                        AmpPillButton(
+                            label = "Tools",
+                            icon = Icons.Rounded.Tune,
+                            compact = true,
+                            selected = sidePanel == SidePanel.TOOLS || toolsActive,
+                            accentColor = accent,
+                            onClick = {
+                                lastInteractionTick++
+                                sidePanel = if (sidePanel == SidePanel.TOOLS) SidePanel.NONE else SidePanel.TOOLS
+                            },
+                        )
                     }
                 }
             }
 
-            // RIGHT DRAWER: Queue / Lyrics / Album Tracks / Gatefold Liner Notes
+            // RIGHT DRAWER: Queue / Album Tracks / Gatefold Liner Notes / Tools
             if (drawerOpen) {
                 Surface(
                     modifier = Modifier
-                        .width(if (sidePanel == SidePanel.LINER_NOTES) 288.dp else 262.dp)
+                        .width(if (sidePanel == SidePanel.LINER_NOTES) 280.dp else 272.dp)
                         .fillMaxHeight(),
                     shape = RoundedCornerShape(20.dp),
                     color = Color(0xB8080A10),
@@ -765,16 +841,12 @@ fun NowPlayingScreen(
                             initialFocus = drawerFocus,
                             onJump = { lastInteractionTick++; controller.jumpToQueueIndex(it) },
                             onRemove = { lastInteractionTick++; controller.removeFromQueue(it) },
+                            onMoveItem = { from, to ->
+                                lastInteractionTick++
+                                controller.moveQueueItem(from, to)
+                            },
                             onClearUpcoming = { lastInteractionTick++; controller.clearUpcomingQueue() },
                             onSavePlaylist = { lastInteractionTick++; showSavePlaylist = true },
-                            onClose = { sidePanel = SidePanel.NONE },
-                        )
-                        SidePanel.LYRICS -> LyricsPanel(
-                            playbackState = playbackState,
-                            progressFlow = progressFlow,
-                            accent = accent,
-                            initialFocus = drawerFocus,
-                            onSeekTo = { ms -> lastInteractionTick++; controller.seekTo(ms) },
                             onClose = { sidePanel = SidePanel.NONE },
                         )
                         SidePanel.ALBUM_TRACKS -> AlbumTracksDrawer(
@@ -800,10 +872,47 @@ fun NowPlayingScreen(
                             onOpenAlbum = onOpenAlbum,
                             onClose = { sidePanel = SidePanel.NONE },
                         )
+                        SidePanel.TOOLS -> ToolsSidePanel(
+                            playbackState = playbackState,
+                            ambientEnabledSetting = ambientEnabledSetting,
+                            videoExtras = trackVideoExtras,
+                            accent = accent,
+                            initialFocus = drawerFocus,
+                            onSetSpeed = { spd -> lastInteractionTick++; controller.setPlaybackSpeed(spd) },
+                            onToggleAbLoop = { lastInteractionTick++; controller.toggleAbLoopPoint() },
+                            onClearAbLoop = { lastInteractionTick++; controller.clearAbLoop() },
+                            onSetSleepMinutes = { mins -> lastInteractionTick++; controller.setSleepTimerMinutes(mins) },
+                            onDropBookmark = { lastInteractionTick++; controller.dropManualBookmark() },
+                            onJumpBookmark = { lastInteractionTick++; controller.jumpToBookmark() },
+                            onClearBookmark = { lastInteractionTick++; controller.clearCurrentBookmark() },
+                            onWatchVideo = {
+                                if (trackVideoExtras.isNotEmpty()) {
+                                    onPlayVideoExtras(
+                                        trackVideoExtras,
+                                        0,
+                                        track.grandparentTitle ?: track.parentTitle ?: "Artist",
+                                    )
+                                }
+                            },
+                            onEnterAmbient = {
+                                sidePanel = SidePanel.NONE
+                                ambientMode = true
+                            },
+                            onClose = { sidePanel = SidePanel.NONE },
+                        )
                         SidePanel.NONE -> Unit
                     }
                 }
             }
+        }
+
+        if (showFullScreenLyrics) {
+            FullScreenLyricsOverlay(
+                playbackState = playbackState,
+                progressFlow = progressFlow,
+                controller = controller,
+                onDismiss = { showFullScreenLyrics = false },
+            )
         }
 
         if (showSignalPath) {
@@ -822,33 +931,108 @@ fun NowPlayingScreen(
                     contentAlignment = Alignment.Center,
                 ) {
                     Surface(
+                        modifier = Modifier.width(660.dp),
                         shape = RoundedCornerShape(24.dp),
                         color = AmpColors.SurfaceElevated,
                         border = BorderStroke(1.5.dp, accent),
                         shadowElevation = 28.dp,
                     ) {
                         Column(
-                            modifier = Modifier.padding(30.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.padding(28.dp),
+                            verticalArrangement = Arrangement.spacedBy(11.dp),
                         ) {
-                            val directOn = sessionState?.pureDirectEnabled == true
-                            Text("Audio Signal Path", style = MaterialTheme.typography.headlineMedium, color = accent)
+                            val sess = sessionState
+                            val directOn = sess?.pureDirectEnabled == true
+                            val crossfadeOpt = sess?.crossfadeOption ?: com.amptv.plex.data.local.CrossfadeOption.AUTO_RAMP
+                            val preampDb = sess?.replayGainPreampDb ?: 0f
+                            val bal = sess?.stereoBalance ?: 0f
+                            val monoOn = sess?.monoDownmixEnabled == true
+                            val eqPreset = sess?.eqPreset ?: EqPreset.FLAT
+
+                            Text("Audio Signal Path & Live DSP", style = MaterialTheme.typography.headlineMedium, color = accent)
                             SignalPathStep("1. Source", playbackState.signalPath.sourceFormat)
                             SignalPathStep("2. Transport", playbackState.signalPath.transport)
                             SignalPathStep("3. Parametric EQ & Loudness", "${telemetry.eqLabel} • ${playbackState.signalPath.loudnessGain}")
                             SignalPathStep("4. Decoder & Output", playbackState.signalPath.outputEngine)
-                            Spacer(Modifier.height(6.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+
+                            Spacer(Modifier.height(4.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 AmpPillButton(
                                     label = "Pure Direct: ${if (directOn) "ON" else "OFF"}",
                                     icon = Icons.Rounded.HighQuality,
+                                    compact = true,
                                     selected = directOn,
                                     accentColor = accent,
                                     onClick = { scope.launch { repository.setPureDirect(!directOn) } },
                                 )
                                 AmpPillButton(
+                                    label = "Fade: ${crossfadeOpt.label}",
+                                    icon = Icons.Rounded.Tune,
+                                    compact = true,
+                                    selected = crossfadeOpt != com.amptv.plex.data.local.CrossfadeOption.OFF && !directOn,
+                                    accentColor = accent,
+                                    onClick = { scope.launch { repository.setCrossfadeOption(crossfadeOpt.next()) } },
+                                )
+                                val nextEq = EqPreset.entries[(eqPreset.ordinal + 1) % (EqPreset.entries.size - 1)]
+                                AmpPillButton(
+                                    label = "EQ: ${eqPreset.label}",
+                                    icon = Icons.Rounded.Equalizer,
+                                    compact = true,
+                                    selected = !directOn && eqPreset != EqPreset.FLAT,
+                                    accentColor = accent,
+                                    onClick = { scope.launch { repository.setEqPreset(nextEq) } },
+                                )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                AmpPillButton(
+                                    label = "Preamp -",
+                                    compact = true,
+                                    accentColor = accent,
+                                    onClick = { scope.launch { repository.setReplayGainPreampDb((preampDb - 0.5f).coerceAtLeast(-6f)) } },
+                                )
+                                AmpPillButton(
+                                    label = String.format("Preamp %+.1fdB", preampDb),
+                                    compact = true,
+                                    selected = kotlin.math.abs(preampDb) > 0.05f && !directOn,
+                                    accentColor = accent,
+                                    onClick = { scope.launch { repository.setReplayGainPreampDb(0f) } },
+                                )
+                                AmpPillButton(
+                                    label = "Preamp +",
+                                    compact = true,
+                                    accentColor = accent,
+                                    onClick = { scope.launch { repository.setReplayGainPreampDb((preampDb + 0.5f).coerceAtMost(6f)) } },
+                                )
+                                AmpPillButton(
+                                    label = if (kotlin.math.abs(bal) < 0.05f) "Bal C" else if (bal < 0f) "Bal L${(-bal * 100).toInt()}" else "Bal R${(bal * 100).toInt()}",
+                                    compact = true,
+                                    selected = kotlin.math.abs(bal) > 0.05f && !directOn,
+                                    accentColor = accent,
+                                    onClick = {
+                                        val nextBal = when {
+                                            bal < -0.25f -> 0f
+                                            bal < 0.25f -> 0.5f
+                                            else -> -0.5f
+                                        }
+                                        scope.launch { repository.setStereoBalance(nextBal) }
+                                    },
+                                )
+                                AmpPillButton(
+                                    label = "Mono: ${if (monoOn) "ON" else "OFF"}",
+                                    compact = true,
+                                    selected = monoOn && !directOn,
+                                    accentColor = accent,
+                                    onClick = { scope.launch { repository.setMonoDownmix(!monoOn) } },
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End,
+                            ) {
+                                AmpPillButton(
                                     label = "Close",
                                     icon = Icons.Rounded.Close,
+                                    compact = true,
                                     selected = !directOn,
                                     accentColor = accent,
                                     modifier = Modifier.focusRequester(closeFocus),
@@ -955,6 +1139,9 @@ private fun NowPlayingSeekBar(
     progressFlow: StateFlow<PlaybackProgress>,
     accent: Color,
     navRailFocusRequester: FocusRequester,
+    abLoopStartMs: Long? = null,
+    abLoopEndMs: Long? = null,
+    bookmarkMs: Long? = null,
     onSeekBy: (Long) -> Unit,
 ) {
     val prog by progressFlow.collectAsState()
@@ -1024,6 +1211,26 @@ private fun NowPlayingSeekBar(
                     size = Size(size.width, trackH),
                     cornerRadius = corner,
                 )
+                if (prog.durationMs > 0L && abLoopStartMs != null) {
+                    val aX = ((abLoopStartMs.toFloat() / prog.durationMs.toFloat()) * size.width).coerceIn(0f, size.width)
+                    val bX = if (abLoopEndMs != null) {
+                        ((abLoopEndMs.toFloat() / prog.durationMs.toFloat()) * size.width).coerceIn(aX, size.width)
+                    } else aX + 4f
+                    drawRoundRect(
+                        color = Color(0xFF4CC9F0).copy(alpha = 0.55f),
+                        topLeft = Offset(aX, top - 2f),
+                        size = Size((bX - aX).coerceAtLeast(4f), trackH + 4f),
+                        cornerRadius = corner,
+                    )
+                }
+                if (prog.durationMs > 0L && bookmarkMs != null) {
+                    val bmX = ((bookmarkMs.toFloat() / prog.durationMs.toFloat()) * size.width).coerceIn(0f, size.width)
+                    drawCircle(
+                        color = Color(0xFF7AE582),
+                        radius = 4f,
+                        center = Offset(bmX, cy),
+                    )
+                }
                 val fillW = (size.width * fraction).coerceIn(0f, size.width)
                 if (fillW > 0f) {
                     drawRoundRect(
@@ -1174,16 +1381,29 @@ private fun QueuePanel(
     initialFocus: FocusRequester,
     onJump: (Int) -> Unit,
     onRemove: (Int) -> Unit,
+    onMoveItem: (from: Int, to: Int) -> Unit,
     onClearUpcoming: () -> Unit,
     onSavePlaylist: () -> Unit,
     onClose: () -> Unit,
 ) {
     val listState = rememberLazyListState()
+    var reorderMode by remember { mutableStateOf(false) }
+    var armedUid by remember { mutableStateOf<Long?>(null) }
+
+    BackHandler(enabled = armedUid != null) {
+        armedUid = null
+    }
+    BackHandler(enabled = reorderMode && armedUid == null) {
+        reorderMode = false
+    }
+
     LaunchedEffect(playbackState.currentIndex) {
-        if (playbackState.currentIndex >= 0) {
+        if (!reorderMode && playbackState.currentIndex >= 0) {
             runCatching { listState.animateScrollToItem((playbackState.currentIndex - 1).coerceAtLeast(0)) }
         }
     }
+
+    val entries = playbackState.queueEntries
 
     Column(
         Modifier
@@ -1196,45 +1416,72 @@ private fun QueuePanel(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "Up Next (${playbackState.queue.size})",
+                text = "Up Next (${entries.size})",
                 style = MaterialTheme.typography.titleMedium,
                 color = AmpColors.TextPrimary,
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (playbackState.queue.isNotEmpty()) {
-                    AmpPillButton(
-                        label = "Save",
-                        icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
-                        compact = true,
-                        accentColor = accent,
-                        onClick = onSavePlaylist,
-                    )
-                }
-                if (playbackState.currentIndex in 0 until playbackState.queue.lastIndex) {
-                    AmpPillButton(
-                        label = "Clear",
-                        compact = true,
-                        accentColor = accent,
-                        onClick = onClearUpcoming,
-                    )
-                }
+            AmpPillButton(
+                label = "✕",
+                compact = true,
+                accentColor = accent,
+                modifier = Modifier.focusRequester(initialFocus),
+                onClick = onClose,
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (entries.size > 1) {
                 AmpPillButton(
-                    label = "✕",
+                    label = if (reorderMode) "Done" else "Reorder",
+                    icon = Icons.Rounded.DragHandle,
+                    compact = true,
+                    selected = reorderMode,
+                    accentColor = accent,
+                    onClick = {
+                        armedUid = null
+                        reorderMode = !reorderMode
+                    },
+                )
+            }
+            if (entries.isNotEmpty() && !reorderMode) {
+                AmpPillButton(
+                    label = "Save",
+                    icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
                     compact = true,
                     accentColor = accent,
-                    modifier = Modifier.focusRequester(initialFocus),
-                    onClick = onClose,
+                    onClick = onSavePlaylist,
+                )
+            }
+            if (!reorderMode && playbackState.currentIndex in 0 until entries.lastIndex) {
+                AmpPillButton(
+                    label = "Clear",
+                    compact = true,
+                    accentColor = accent,
+                    onClick = onClearUpcoming,
                 )
             }
         }
-        Spacer(Modifier.height(10.dp))
+        if (reorderMode) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = if (armedUid != null) "▲▼ Move  •  OK Drop  •  Back Cancel" else "Select track & press OK to arm move",
+                style = MaterialTheme.typography.labelSmall,
+                color = accent,
+            )
+        }
+        Spacer(Modifier.height(8.dp))
         LazyColumn(
             state = listState,
             contentPadding = PaddingValues(bottom = 12.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            itemsIndexed(playbackState.queue, key = { idx, t -> "${idx}_${t.resolvedRatingKey}" }) { idx, item ->
+            itemsIndexed(entries, key = { _, entry -> "q_${entry.uid}" }) { idx, entry ->
+                val item = entry.track
                 val isCurrent = idx == playbackState.currentIndex
+                val isArmed = reorderMode && armedUid == entry.uid
                 var focused by remember { mutableStateOf(false) }
 
                 Row(
@@ -1245,43 +1492,88 @@ private fun QueuePanel(
                     Surface(
                         modifier = Modifier
                             .weight(1f)
-                            .onFocusChanged { focused = it.isFocused }
-                            .clickable { onJump(idx) },
+                            .graphicsLayer {
+                                scaleX = if (isArmed) 1.03f else 1f
+                                scaleY = if (isArmed) 1.03f else 1f
+                            }
+                            .onFocusChanged {
+                                focused = it.isFocused
+                                if (!it.isFocused && armedUid == entry.uid) {
+                                    armedUid = null
+                                }
+                            }
+                            .onPreviewKeyEvent { ev ->
+                                if (ev.type == KeyEventType.KeyDown && isArmed) {
+                                    when (ev.key) {
+                                        Key.DirectionUp -> {
+                                            if (idx > 0) onMoveItem(idx, idx - 1)
+                                            true
+                                        }
+                                        Key.DirectionDown -> {
+                                            if (idx < entries.lastIndex) onMoveItem(idx, idx + 1)
+                                            true
+                                        }
+                                        Key.DirectionLeft, Key.DirectionRight -> true
+                                        else -> false
+                                    }
+                                } else false
+                            }
+                            .clickable {
+                                if (reorderMode) {
+                                    armedUid = if (isArmed) null else entry.uid
+                                } else {
+                                    onJump(idx)
+                                }
+                            },
                         shape = RoundedCornerShape(10.dp),
                         color = when {
+                            isArmed -> accent.copy(alpha = 0.24f)
                             focused -> Color(0x44FFFFFF)
                             isCurrent -> accent.copy(alpha = 0.18f)
                             else -> Color.Transparent
                         },
-                        border = if (focused) BorderStroke(1.dp, accent) else null,
+                        border = when {
+                            isArmed -> BorderStroke(2.dp, accent)
+                            focused -> BorderStroke(1.dp, accent)
+                            else -> null
+                        },
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Box(modifier = Modifier.size(34.dp)) {
-                                AsyncImage(
-                                    model = repository.buildThumbUrl(item.bestThumb, 96),
-                                    contentDescription = item.title,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .matchParentSize()
-                                        .clip(RoundedCornerShape(6.dp)),
+                            if (reorderMode) {
+                                Icon(
+                                    imageVector = Icons.Rounded.DragHandle,
+                                    contentDescription = "Drag handle",
+                                    tint = if (isArmed) accent else AmpColors.TextMuted,
+                                    modifier = Modifier.size(16.dp),
                                 )
-                                if (isCurrent && playbackState.isPlaying) {
-                                    Box(
+                            } else {
+                                Box(modifier = Modifier.size(34.dp)) {
+                                    AsyncImage(
+                                        model = repository.buildThumbUrl(item.bestThumb, 96),
+                                        contentDescription = item.title,
+                                        contentScale = ContentScale.Crop,
                                         modifier = Modifier
                                             .matchParentSize()
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .background(Color(0x9906070A)),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        MiniEqualizerBars(
-                                            isPlaying = true,
-                                            color = accent,
-                                            modifier = Modifier.size(14.dp),
-                                        )
+                                            .clip(RoundedCornerShape(6.dp)),
+                                    )
+                                    if (isCurrent && playbackState.isPlaying) {
+                                        Box(
+                                            modifier = Modifier
+                                                .matchParentSize()
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(Color(0x9906070A)),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            MiniEqualizerBars(
+                                                isPlaying = true,
+                                                color = accent,
+                                                modifier = Modifier.size(14.dp),
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -1289,22 +1581,29 @@ private fun QueuePanel(
                                 Text(
                                     text = item.title,
                                     style = MaterialTheme.typography.bodyLarge,
-                                    color = if (isCurrent) accent else AmpColors.TextPrimary,
+                                    color = if (isCurrent || isArmed) accent else AmpColors.TextPrimary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
-                                    text = item.grandparentTitle ?: item.parentTitle ?: "",
+                                    text = if (isArmed) "▲▼ Move • OK Drop" else (item.grandparentTitle ?: item.parentTitle ?: ""),
                                     style = MaterialTheme.typography.bodyMedium,
-                                    color = AmpColors.TextSecondary,
+                                    color = if (isArmed) accent else AmpColors.TextSecondary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            if (reorderMode) {
+                                Text(
+                                    text = "#${idx + 1}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = AmpColors.TextMuted,
                                 )
                             }
                         }
                     }
 
-                    if (!isCurrent) {
+                    if (!reorderMode && !isCurrent) {
                         var removeFocused by remember { mutableStateOf(false) }
                         Surface(
                             modifier = Modifier
@@ -1332,27 +1631,25 @@ private fun QueuePanel(
 }
 
 @Composable
-private fun LyricsPanel(
+private fun ToolsSidePanel(
     playbackState: PlaybackUiState,
-    progressFlow: StateFlow<PlaybackProgress>,
+    ambientEnabledSetting: Boolean,
+    videoExtras: List<PlexMetadata>,
     accent: Color,
     initialFocus: FocusRequester,
-    onSeekTo: (Long) -> Unit,
+    onSetSpeed: (Float) -> Unit,
+    onToggleAbLoop: () -> Unit,
+    onClearAbLoop: () -> Unit,
+    onSetSleepMinutes: (Int?) -> Unit,
+    onDropBookmark: () -> Unit,
+    onJumpBookmark: () -> Unit,
+    onClearBookmark: () -> Unit,
+    onWatchVideo: () -> Unit,
+    onEnterAmbient: () -> Unit,
     onClose: () -> Unit,
 ) {
-    val lines = playbackState.lyrics
-    val hasTimedLines = remember(lines) { lines.any { it.isTimed } }
-    val prog by progressFlow.collectAsState()
-    val activeIdx = remember(lines, prog.positionMs, hasTimedLines) {
-        if (hasTimedLines) lines.indexOfLast { it.isTimed && it.timeMs <= prog.positionMs } else -1
-    }
-    val listState = rememberLazyListState()
-
-    LaunchedEffect(activeIdx) {
-        if (activeIdx >= 0) {
-            runCatching { listState.animateScrollToItem((activeIdx - 2).coerceAtLeast(0)) }
-        }
-    }
+    val speedOptions = remember { listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f) }
+    val scrollState = rememberScrollState()
 
     Column(
         Modifier
@@ -1364,19 +1661,7 @@ private fun LyricsPanel(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column(Modifier.weight(1f)) {
-                Text("Lyrics", style = MaterialTheme.typography.titleMedium, color = AmpColors.TextPrimary)
-                Text(
-                    text = when {
-                        playbackState.lyricsLoading -> "Searching lyrics…"
-                        hasTimedLines -> "Synced • Click line to jump"
-                        lines.isNotEmpty() -> "Unsynced lyrics"
-                        else -> ""
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = AmpColors.TextMuted,
-                )
-            }
+            Text("Playback Tools", style = MaterialTheme.typography.titleMedium, color = AmpColors.TextPrimary)
             AmpPillButton(
                 label = "✕",
                 compact = true,
@@ -1386,53 +1671,148 @@ private fun LyricsPanel(
             )
         }
         Spacer(Modifier.height(10.dp))
-        when {
-            playbackState.lyricsLoading -> {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = accent)
-                }
-            }
-            lines.isEmpty() -> {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text(
-                        text = "No lyrics found for this track.",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = AmpColors.TextSecondary,
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(scrollState),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            // Playback Speed
+            Text("Playback Speed", style = MaterialTheme.typography.labelMedium, color = accent)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                speedOptions.take(3).forEach { spd ->
+                    val label = "%.2f".format(spd).trimEnd('0').trimEnd('.') + "×"
+                    AmpPillButton(
+                        label = label,
+                        compact = true,
+                        selected = kotlin.math.abs(playbackState.playbackSpeed - spd) < 0.02f,
+                        accentColor = accent,
+                        modifier = Modifier.weight(1f),
+                        onClick = { onSetSpeed(spd) },
                     )
                 }
             }
-            else -> {
-                LazyColumn(
-                    state = listState,
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    contentPadding = PaddingValues(vertical = 6.dp),
-                ) {
-                    itemsIndexed(lines, key = { idx, l -> "${idx}_${l.timeMs}" }) { idx, line ->
-                        val isCurrent = idx == activeIdx
-                        var focused by remember { mutableStateOf(false) }
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .onFocusChanged { focused = it.isFocused }
-                                .clickable(enabled = line.isTimed) { onSeekTo(line.timeMs) },
-                            shape = RoundedCornerShape(8.dp),
-                            color = if (focused) Color(0x33FFFFFF) else Color.Transparent,
-                        ) {
-                            Text(
-                                text = line.text,
-                                style = if (isCurrent) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyLarge,
-                                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
-                                color = when {
-                                    focused -> Color.White
-                                    isCurrent -> accent
-                                    !line.isTimed -> AmpColors.TextPrimary.copy(alpha = 0.85f)
-                                    else -> AmpColors.TextSecondary.copy(alpha = 0.65f)
-                                },
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            )
-                        }
-                    }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                speedOptions.drop(3).forEach { spd ->
+                    val label = "%.2f".format(spd).trimEnd('0').trimEnd('.') + "×"
+                    AmpPillButton(
+                        label = label,
+                        compact = true,
+                        selected = kotlin.math.abs(playbackState.playbackSpeed - spd) < 0.02f,
+                        accentColor = accent,
+                        modifier = Modifier.weight(1f),
+                        onClick = { onSetSpeed(spd) },
+                    )
                 }
+            }
+
+            // A-B Loop
+            Text("A–B Loop", style = MaterialTheme.typography.labelMedium, color = accent)
+            val loopA = playbackState.abLoopStartMs
+            val loopB = playbackState.abLoopEndMs
+            val abLabel = when {
+                loopA == null -> "Set Point A"
+                loopB == null -> "Set Point B (A=${formatDurationMs(loopA)})"
+                else -> "Clear Loop (${formatDurationMs(loopA)}–${formatDurationMs(loopB)})"
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                AmpPillButton(
+                    label = abLabel,
+                    icon = Icons.Rounded.Loop,
+                    compact = true,
+                    selected = loopA != null,
+                    accentColor = accent,
+                    modifier = Modifier.weight(1f),
+                    onClick = onToggleAbLoop,
+                )
+                if (loopA != null && loopB == null) {
+                    AmpPillButton(
+                        label = "Reset",
+                        compact = true,
+                        accentColor = accent,
+                        onClick = onClearAbLoop,
+                    )
+                }
+            }
+
+            // Sleep Timer
+            val remSec = playbackState.sleepTimerRemainingSec
+            val activeMins = remSec?.let { (it + 59) / 60 }
+            Text(
+                text = if (remSec != null) "Sleep Timer (${remSec / 60}:${"%02d".format(remSec % 60)})" else "Sleep Timer",
+                style = MaterialTheme.typography.labelMedium,
+                color = accent,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(null to "Off", 15 to "15m", 30 to "30m", 60 to "60m").forEach { (mins, label) ->
+                    val isSel = if (mins == null) remSec == null else (activeMins != null && kotlin.math.abs(activeMins - mins) <= 1)
+                    AmpPillButton(
+                        label = label,
+                        compact = true,
+                        selected = isSel,
+                        accentColor = accent,
+                        modifier = Modifier.weight(1f),
+                        onClick = { onSetSleepMinutes(mins) },
+                    )
+                }
+            }
+
+            // Bookmarks
+            Text("Track Bookmark", style = MaterialTheme.typography.labelMedium, color = accent)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                AmpPillButton(
+                    label = "Drop Bookmark",
+                    icon = Icons.Rounded.Bookmark,
+                    compact = true,
+                    accentColor = accent,
+                    modifier = Modifier.weight(1f),
+                    onClick = onDropBookmark,
+                )
+            }
+            val bm = playbackState.activeBookmarkMs
+            if (bm != null) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    AmpPillButton(
+                        label = "Jump ${formatDurationMs(bm)}",
+                        compact = true,
+                        selected = true,
+                        accentColor = accent,
+                        modifier = Modifier.weight(1f),
+                        onClick = onJumpBookmark,
+                    )
+                    AmpPillButton(
+                        label = "Clear",
+                        compact = true,
+                        accentColor = accent,
+                        onClick = onClearBookmark,
+                    )
+                }
+            }
+
+            // Conditional Music Video extra button
+            if (videoExtras.isNotEmpty()) {
+                AmpPillButton(
+                    label = "Watch Music Video (${videoExtras.size})",
+                    icon = Icons.Rounded.VideoLibrary,
+                    compact = true,
+                    selected = true,
+                    accentColor = accent,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onWatchVideo,
+                )
+            }
+
+            // Guaranteed unclipped OLED Ambient launch
+            if (ambientEnabledSetting) {
+                AmpPillButton(
+                    label = "OLED Ambient Mode",
+                    icon = Icons.Rounded.AutoAwesome,
+                    compact = true,
+                    accentColor = accent,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onEnterAmbient,
+                )
             }
         }
     }

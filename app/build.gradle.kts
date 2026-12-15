@@ -14,8 +14,8 @@ android {
         applicationId = "com.amptv.plex"
         minSdk = 26
         targetSdk = 35
-        versionCode = 8
-        versionName = "3.1.0"
+        versionCode = 9
+        versionName = "3.2.0"
 
         ksp {
             arg("room.schemaLocation", "$projectDir/schemas")
@@ -77,6 +77,7 @@ dependencies {
     implementation(libs.androidx.media3.session)
     implementation(libs.androidx.media3.common)
     implementation(libs.androidx.media3.datasource.okhttp)
+    implementation(libs.androidx.media3.exoplayer.hls)
     implementation(libs.jellyfin.media3.ffmpeg.decoder)
 
     implementation(libs.retrofit.core)
@@ -97,6 +98,7 @@ dependencies {
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.androidx.palette.ktx)
     implementation(libs.androidx.tvprovider)
+    implementation(libs.zxing.core)
 
     testImplementation(libs.junit)
 }

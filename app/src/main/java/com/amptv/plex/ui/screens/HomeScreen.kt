@@ -23,11 +23,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -73,6 +76,9 @@ fun HomeScreen(
     paletteCache: PaletteCache,
     savedSession: SavedSessionSummary? = null,
     hasActivePlayback: Boolean = false,
+    updateReadyVersion: String? = null,
+    onSwitchLibraryServer: () -> Unit = {},
+    onOpenUpdates: () -> Unit = {},
     onResumeSession: () -> Unit = {},
     onOpenItem: (PlexMetadata) -> Unit,
     onPlayAlbum: (String, Boolean) -> Unit,
@@ -192,17 +198,37 @@ fun HomeScreen(
             verticalArrangement = Arrangement.spacedBy(26.dp),
         ) {
             item(key = "header") {
-                Column(Modifier.padding(horizontal = 36.dp)) {
-                    Text(
-                        text = "PleksAmp",
-                        style = MaterialTheme.typography.displaySmall,
-                        color = AmpColors.TextPrimary,
-                    )
-                    Text(
-                        text = "${session.musicSectionTitle ?: "Music"} • ${session.serverName ?: "Plex"} • ${if (session.isLocalConnection) "Direct LAN" else "Remote"} • v${BuildConfig.VERSION_NAME}",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = AmpColors.TextSecondary,
-                    )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 36.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "PleksAmp",
+                            style = MaterialTheme.typography.displaySmall,
+                            color = AmpColors.TextPrimary,
+                        )
+                        AmpPillButton(
+                            label = "${session.musicSectionTitle ?: "Music"} • ${session.serverName ?: "Plex"} • ${if (session.isLocalConnection) "LAN" else "Remote"} ▾",
+                            icon = Icons.Rounded.LibraryMusic,
+                            compact = true,
+                            accentColor = accent,
+                            onClick = onSwitchLibraryServer,
+                        )
+                    }
+                    if (!updateReadyVersion.isNullOrBlank()) {
+                        AmpPillButton(
+                            label = "Update $updateReadyVersion Ready",
+                            icon = Icons.Rounded.SystemUpdate,
+                            compact = true,
+                            selected = true,
+                            accentColor = accent,
+                            onClick = onOpenUpdates,
+                        )
+                    }
                 }
             }
 

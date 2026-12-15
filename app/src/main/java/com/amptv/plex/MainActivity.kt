@@ -68,23 +68,30 @@ import com.amptv.plex.ui.components.NavTab
 import com.amptv.plex.ui.components.QuickActionDialog
 import com.amptv.plex.ui.components.QuickActionTarget
 import com.amptv.plex.ui.components.SavePlaylistDialog
+import com.amptv.plex.ui.components.ServerLibrarySwitcherDialog
 import com.amptv.plex.ui.screens.AlbumDetailScreen
 import com.amptv.plex.ui.screens.AlbumsScreen
 import com.amptv.plex.ui.screens.ArtistDetailScreen
 import com.amptv.plex.ui.screens.ArtistsScreen
 import com.amptv.plex.ui.screens.AuthScreen
+import com.amptv.plex.ui.screens.ConnectRoomsModal
 import com.amptv.plex.ui.screens.ContainerBrowseMode
 import com.amptv.plex.ui.screens.FolderDetailScreen
 import com.amptv.plex.ui.screens.HomeScreen
 import com.amptv.plex.ui.screens.LibraryScreen
+import com.amptv.plex.ui.screens.MixBuilderMode
 import com.amptv.plex.ui.screens.NowPlayingScreen
 import com.amptv.plex.ui.screens.ProfileSwitchScreen
 import com.amptv.plex.ui.screens.RadioScreen
 import com.amptv.plex.ui.screens.SearchScreen
 import com.amptv.plex.ui.screens.SettingsScreen
+import com.amptv.plex.ui.screens.SonicAdventureScreen
+import com.amptv.plex.ui.screens.TagBrowseScreen
+import com.amptv.plex.ui.screens.VideoExtraPlayerOverlay
 import com.amptv.plex.ui.theme.AmpColors
 import com.amptv.plex.ui.theme.AmpTheme
 import com.amptv.plex.ui.theme.PaletteCache
+import com.amptv.plex.update.UpdateUiState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -104,6 +111,18 @@ private sealed interface DetailRoute {
         val title: String,
         val breadcrumbs: List<String>,
     ) : DetailRoute
+    data class TagBrowse(
+        val tagType: String,
+        val tagKey: String,
+        val title: String,
+    ) : DetailRoute
+    data class SonicAdventure(val initialSeeds: List<PlexMetadata> = emptyList()) : DetailRoute
+    data class ArtistMixBuilder(val initialArtists: List<PlexMetadata> = emptyList()) : DetailRoute
+    data class VideoPlayer(
+        val videos: List<PlexMetadata>,
+        val startIndex: Int,
+        val artistName: String,
+    ) : DetailRoute
     data object ProfileSwitch : DetailRoute
 }
 
@@ -111,6 +130,7 @@ class MainActivity : ComponentActivity() {
 
     private lateinit var playbackController: PlaybackController
     private val deepLinkUri = MutableStateFlow<Uri?>(null)
+    private val voiceShortcutTick = MutableStateFlow(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -125,14 +145,21 @@ class MainActivity : ComponentActivity() {
             setSingletonImageLoaderFactory { app.imageLoader }
             AmpTheme {
                 AmpTvRoot(
+                    app = app,
                     repository = app.repository,
                     playbackController = playbackController,
                     paletteCache = app.paletteCache,
                     deepLinkFlow = deepLinkUri,
+                    voiceShortcutFlow = voiceShortcutTick,
                     onConsumeDeepLink = { deepLinkUri.value = null },
                 )
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        (application as? AmpTvApplication)?.githubUpdateManager?.onHostResumed()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -145,6 +172,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         return when (keyCode) {
+            KeyEvent.KEYCODE_SEARCH,
+            KeyEvent.KEYCODE_VOICE_ASSIST -> {
+                voiceShortcutTick.value += 1
+                true
+            }
             KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
             KeyEvent.KEYCODE_MEDIA_PLAY,
             KeyEvent.KEYCODE_MEDIA_PAUSE -> {
@@ -181,10 +213,12 @@ class MainActivity : ComponentActivity() {
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 private fun AmpTvRoot(
+    app: AmpTvApplication,
     repository: PlexRepository,
     playbackController: PlaybackController,
     paletteCache: PaletteCache,
     deepLinkFlow: StateFlow<Uri?>,
+    voiceShortcutFlow: StateFlow<Int>,
     onConsumeDeepLink: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -192,11 +226,17 @@ private fun AmpTvRoot(
     val playbackState by playbackController.state.collectAsState()
     val savedSession by playbackController.savedSession.collectAsState()
     val pendingDeepLink by deepLinkFlow.collectAsState()
+    val voiceTick by voiceShortcutFlow.collectAsState()
+    val libraryContextVersion by repository.libraryContextVersion.collectAsState()
+    val updateState by app.githubUpdateManager.state.collectAsState()
+    val lanState by app.lanServiceManager.uiState.collectAsState()
+    val syncStatus by app.lanServiceManager.syncEngine.syncStatus.collectAsState()
     var initialized by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         repository.initSession()
         initialized = true
+        app.githubUpdateManager.scheduleStartupCheckIfDue()
     }
 
     if (!initialized || session == null) {
@@ -229,7 +269,18 @@ private fun AmpTvRoot(
     var playlistList by remember { mutableStateOf<List<PlexMetadata>>(emptyList()) }
     var saveNewPlaylistTarget by remember { mutableStateOf<Pair<String, List<PlexMetadata>>?>(null) }
     var showScreensaverPreview by remember { mutableStateOf(false) }
+    var showServerLibrarySwitcher by remember { mutableStateOf(false) }
+    var showConnectModal by remember { mutableStateOf(false) }
+    var triggerVoiceOnSearchEntry by remember { mutableStateOf(false) }
     val navRailFocusRequester = remember { FocusRequester() }
+
+    LaunchedEffect(voiceTick) {
+        if (voiceTick > 0) {
+            backStack.clear()
+            selectedTab = NavTab.SEARCH
+            triggerVoiceOnSearchEntry = true
+        }
+    }
 
     fun pushRoute(route: DetailRoute) {
         if (backStack.lastOrNull() != route) {
@@ -245,6 +296,8 @@ private fun AmpTvRoot(
 
     BackHandler(
         enabled = showScreensaverPreview ||
+            showServerLibrarySwitcher ||
+            showConnectModal ||
             saveNewPlaylistTarget != null ||
             playlistPickerTarget != null ||
             pendingQuickAction != null ||
@@ -253,6 +306,8 @@ private fun AmpTvRoot(
     ) {
         when {
             showScreensaverPreview -> showScreensaverPreview = false
+            showConnectModal -> showConnectModal = false
+            showServerLibrarySwitcher -> showServerLibrarySwitcher = false
             saveNewPlaylistTarget != null -> saveNewPlaylistTarget = null
             playlistPickerTarget != null -> playlistPickerTarget = null
             pendingQuickAction != null -> pendingQuickAction = null
@@ -464,6 +519,8 @@ private fun AmpTvRoot(
 
     val activeAccent = playbackState.palette.accent
     val currentPlayingKey = playbackState.currentTrack?.resolvedRatingKey
+    val updateReadyRelease = (updateState as? UpdateUiState.UpdateAvailable)?.release
+    val hasActiveConnectOrSync = lanState.running || syncStatus.role != com.amptv.plex.lan.SyncRole.NONE
 
     Box(
         modifier = Modifier
@@ -475,6 +532,7 @@ private fun AmpTvRoot(
                 selectedTab = selectedTab,
                 hasActiveTrack = playbackState.currentTrack != null,
                 isPlaying = playbackState.isPlaying,
+                showUpdateDot = updateReadyRelease != null,
                 accentColor = activeAccent,
                 navFocusRequester = navRailFocusRequester,
                 onSelectTab = { tab ->
@@ -505,6 +563,7 @@ private fun AmpTvRoot(
                             }
                             .focusGroup(),
                     ) {
+                    key(activeSession.machineIdentifier, activeSession.musicSectionId, libraryContextVersion) {
                         when (selectedTab) {
                             NavTab.HOME -> HomeScreen(
                                 session = activeSession,
@@ -512,6 +571,12 @@ private fun AmpTvRoot(
                                 paletteCache = paletteCache,
                                 savedSession = savedSession,
                                 hasActivePlayback = playbackState.currentTrack != null,
+                                updateReadyVersion = updateReadyRelease?.versionTag,
+                                onSwitchLibraryServer = { showServerLibrarySwitcher = true },
+                                onOpenUpdates = {
+                                    backStack.clear()
+                                    selectedTab = NavTab.SETTINGS
+                                },
                                 onResumeSession = {
                                     playbackController.resumeSavedSession(autoPlay = true)
                                     backStack.clear()
@@ -545,6 +610,12 @@ private fun AmpTvRoot(
                                 accentColor = activeAccent,
                                 onOpenItem = ::openMediaItem,
                                 onQuickPlayContainer = ::quickPlayItem,
+                                onOpenTag = { tagType, tagKey, title ->
+                                    pushRoute(DetailRoute.TagBrowse(tagType, tagKey, title))
+                                },
+                                onOpenArtist = { if (it.isNotBlank()) pushRoute(DetailRoute.Artist(it)) },
+                                onOpenAlbum = { if (it.isNotBlank()) pushRoute(DetailRoute.Album(it)) },
+                                onPlayTracks = ::playTracksAndFocus,
                             )
                             NavTab.RADIO -> RadioScreen(
                                 session = activeSession,
@@ -552,11 +623,15 @@ private fun AmpTvRoot(
                                 accentColor = activeAccent,
                                 onPlayStation = ::playStation,
                                 onPlayTagMix = ::playTagMix,
+                                onOpenSonicAdventure = { pushRoute(DetailRoute.SonicAdventure()) },
+                                onOpenArtistMixBuilder = { pushRoute(DetailRoute.ArtistMixBuilder()) },
                             )
                             NavTab.SEARCH -> SearchScreen(
                                 session = activeSession,
                                 repository = repository,
                                 accentColor = activeAccent,
+                                triggerVoiceOnEntry = triggerVoiceOnSearchEntry,
+                                onVoiceTriggerConsumed = { triggerVoiceOnSearchEntry = false },
                                 onOpenItem = ::openMediaItem,
                                 onQuickPlayItem = ::quickPlayItem,
                                 onShowItemMenu = ::showContextMenuForItem,
@@ -584,12 +659,19 @@ private fun AmpTvRoot(
                                         pushRoute(DetailRoute.Album(albumKey))
                                     }
                                 },
+                                onOpenConnectModal = { showConnectModal = true },
+                                onPlayVideoExtras = { videos, startIdx, artistName ->
+                                    pushRoute(DetailRoute.VideoPlayer(videos, startIdx, artistName))
+                                },
+                                hasActiveConnectOrSync = hasActiveConnectOrSync,
                             )
                             NavTab.SETTINGS -> SettingsScreen(
                                 session = activeSession,
                                 repository = repository,
                                 accentColor = activeAccent,
                                 onOpenProfileSwitch = { pushRoute(DetailRoute.ProfileSwitch) },
+                                onOpenServerLibrarySwitcher = { showServerLibrarySwitcher = true },
+                                onOpenConnectModal = { showConnectModal = true },
                                 onPreviewScreensaver = { showScreensaverPreview = true },
                                 onSignedOut = {
                                     backStack.clear()
@@ -597,6 +679,7 @@ private fun AmpTvRoot(
                                 },
                             )
                         }
+                    }
                     }
 
                     if (route != null) {
@@ -621,6 +704,9 @@ private fun AmpTvRoot(
                                         onPlayTracks = ::playTracksAndFocus,
                                         onPlayNext = { tracks, label -> playbackController.playNext(tracks, label) },
                                         onAddToQueue = { tracks, label -> playbackController.appendToQueue(tracks, label) },
+                                        onOpenTag = { tagType, tagKey, title ->
+                                            pushRoute(DetailRoute.TagBrowse(tagType, tagKey, title))
+                                        },
                                     )
                                     is DetailRoute.Artist -> ArtistDetailScreen(
                                         session = activeSession,
@@ -637,6 +723,9 @@ private fun AmpTvRoot(
                                         onPlayTracks = ::playTracksAndFocus,
                                         onPlayNext = { tracks, label -> playbackController.playNext(tracks, label) },
                                         onAddToQueue = { tracks, label -> playbackController.appendToQueue(tracks, label) },
+                                        onPlayVideoExtras = { videos, startIdx, artistName ->
+                                            pushRoute(DetailRoute.VideoPlayer(videos, startIdx, artistName))
+                                        },
                                     )
                                     is DetailRoute.Playlist -> FolderDetailScreen(
                                         mode = ContainerBrowseMode.PLAYLIST,
@@ -655,6 +744,8 @@ private fun AmpTvRoot(
                                         onPlayTracks = ::playTracksAndFocus,
                                         onPlayNext = { tracks, label -> playbackController.playNext(tracks, label) },
                                         onAddToQueue = { tracks, label -> playbackController.appendToQueue(tracks, label) },
+                                        onToast = { msg -> playbackController.showToast(msg) },
+                                        onPlaylistDeleted = ::popRoute,
                                     )
                                     is DetailRoute.Collection -> FolderDetailScreen(
                                         mode = ContainerBrowseMode.COLLECTION,
@@ -698,6 +789,51 @@ private fun AmpTvRoot(
                                         onPlayNext = { tracks, label -> playbackController.playNext(tracks, label) },
                                         onAddToQueue = { tracks, label -> playbackController.appendToQueue(tracks, label) },
                                     )
+                                    is DetailRoute.TagBrowse -> TagBrowseScreen(
+                                        session = activeSession,
+                                        repository = repository,
+                                        tagType = route.tagType,
+                                        tagKey = route.tagKey,
+                                        title = route.title,
+                                        accentColor = activeAccent,
+                                        onBack = ::popRoute,
+                                        onOpenAlbum = { if (it.isNotBlank()) pushRoute(DetailRoute.Album(it)) },
+                                        onQuickPlayAlbum = { playAlbumDirectly(it, false) },
+                                        onShowAlbumMenu = { pendingQuickAction = QuickActionTarget.Album(it) },
+                                    )
+                                    is DetailRoute.SonicAdventure -> SonicAdventureScreen(
+                                        mode = MixBuilderMode.SONIC_ADVENTURE,
+                                        session = activeSession,
+                                        repository = repository,
+                                        initialSeeds = route.initialSeeds,
+                                        accentColor = activeAccent,
+                                        onBack = ::popRoute,
+                                        onPlayTracks = ::playTracksAndFocus,
+                                        onSaveMixAsPlaylist = { defTitle, tracks ->
+                                            saveNewPlaylistTarget = defTitle to tracks
+                                        },
+                                    )
+                                    is DetailRoute.ArtistMixBuilder -> SonicAdventureScreen(
+                                        mode = MixBuilderMode.ARTIST_MIX,
+                                        session = activeSession,
+                                        repository = repository,
+                                        initialSeeds = route.initialArtists,
+                                        accentColor = activeAccent,
+                                        onBack = ::popRoute,
+                                        onPlayTracks = ::playTracksAndFocus,
+                                        onSaveMixAsPlaylist = { defTitle, tracks ->
+                                            saveNewPlaylistTarget = defTitle to tracks
+                                        },
+                                    )
+                                    is DetailRoute.VideoPlayer -> VideoExtraPlayerOverlay(
+                                        videos = route.videos,
+                                        startIndex = route.startIndex,
+                                        artistName = route.artistName,
+                                        repository = repository,
+                                        playbackController = playbackController,
+                                        accentColor = activeAccent,
+                                        onBack = ::popRoute,
+                                    )
                                     DetailRoute.ProfileSwitch -> ProfileSwitchScreen(
                                         repository = repository,
                                         onBack = ::popRoute,
@@ -725,7 +861,11 @@ private fun AmpTvRoot(
                     }
                 }
 
-                if (playbackState.currentTrack != null && (selectedTab != NavTab.NOW_PLAYING || route != null) && route != DetailRoute.ProfileSwitch) {
+                if (playbackState.currentTrack != null &&
+                    (selectedTab != NavTab.NOW_PLAYING || route != null) &&
+                    route != DetailRoute.ProfileSwitch &&
+                    route !is DetailRoute.VideoPlayer
+                ) {
                     MiniPlayerBar(
                         playbackState = playbackState,
                         progressFlow = playbackController.progress,
@@ -766,6 +906,31 @@ private fun AmpTvRoot(
                 onOpenArtist = { key -> if (key.isNotBlank()) pushRoute(DetailRoute.Artist(key)) },
                 onAddTrackToPlaylist = { track -> openPlaylistPicker(track.title, listOf(track)) },
                 onAddAlbumToPlaylist = { key, title -> addAlbumToPlaylist(key, title) },
+                onAddToSonicAdventure = { seed -> pushRoute(DetailRoute.SonicAdventure(listOf(seed))) },
+                onStartArtistMix = { artist -> pushRoute(DetailRoute.ArtistMixBuilder(listOf(artist))) },
+            )
+        }
+
+        if (showServerLibrarySwitcher) {
+            ServerLibrarySwitcherDialog(
+                session = activeSession,
+                repository = repository,
+                accentColor = activeAccent,
+                onDismiss = { showServerLibrarySwitcher = false },
+                onSwitched = { serverName, libTitle ->
+                    backStack.clear()
+                    playbackController.showToast("Switched to $libTitle on $serverName")
+                },
+            )
+        }
+
+        if (showConnectModal) {
+            ConnectRoomsModal(
+                session = activeSession,
+                repository = repository,
+                lanServiceManager = app.lanServiceManager,
+                accentColor = activeAccent,
+                onDismiss = { showConnectModal = false },
             )
         }
 

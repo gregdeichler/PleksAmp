@@ -10,9 +10,11 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import com.amptv.plex.data.local.CrossfadeOption
 import com.amptv.plex.data.local.DjMode
 import com.amptv.plex.data.plex.LyricLine
 import com.amptv.plex.data.plex.PlexMetadata
@@ -37,6 +39,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -69,6 +73,17 @@ data class SavedSessionSummary(
     val positionMs: Long,
     val durationMs: Long,
 )
+
+data class QueueEntry(
+    val uid: Long,
+    val track: PlexMetadata,
+)
+
+interface PlaybackEventListener {
+    fun onTrackStarted(track: PlexMetadata, durationMs: Long, startedAtEpochSec: Long) {}
+    fun onExternalScrobbleReached(track: PlexMetadata, durationMs: Long, startedAtEpochSec: Long) {}
+    fun onStateChanged() {}
+}
 
 object RampParser {
     private const val DEFAULT_START_FADE_MS = 1_000L
@@ -106,6 +121,37 @@ object RampParser {
     }
 }
 
+object BookmarkPolicy {
+    const val LONG_TRACK_THRESHOLD_MS = 900_000L // 15 minutes
+    const val MIN_SAVE_POSITION_MS = 15_000L
+    const val COMPLETION_CLEAR_FRACTION = 0.95f
+
+    fun shouldAutoSave(positionMs: Long, durationMs: Long, minDurationMs: Long = LONG_TRACK_THRESHOLD_MS): Boolean {
+        if (durationMs < minDurationMs) return false
+        val maxSavePos = (durationMs * COMPLETION_CLEAR_FRACTION).toLong()
+        return positionMs in MIN_SAVE_POSITION_MS..maxSavePos
+    }
+
+    fun shouldAutoClear(positionMs: Long, durationMs: Long): Boolean {
+        if (durationMs <= 0L) return false
+        return positionMs >= (durationMs * COMPLETION_CLEAR_FRACTION).toLong()
+    }
+}
+
+object ExternalScrobblePolicy {
+    const val MIN_TRACK_DURATION_MS = 30_000L
+    const val MAX_THRESHOLD_MS = 240_000L // 4 minutes
+
+    fun requiredPlayTimeMs(durationMs: Long): Long {
+        if (durationMs < MIN_TRACK_DURATION_MS) return Long.MAX_VALUE
+        return minOf(durationMs / 2L, MAX_THRESHOLD_MS)
+    }
+
+    fun isReached(accumulatedPlayMs: Long, durationMs: Long): Boolean {
+        return durationMs >= MIN_TRACK_DURATION_MS && accumulatedPlayMs >= requiredPlayTimeMs(durationMs)
+    }
+}
+
 private enum class TrackStage {
     DIRECT_PLAY,
     TRANSCODE_FLAC,
@@ -115,6 +161,7 @@ data class PlaybackUiState(
     val currentTrack: PlexMetadata? = null,
     val nextTrack: PlexMetadata? = null,
     val queue: List<PlexMetadata> = emptyList(),
+    val queueEntries: List<QueueEntry> = emptyList(),
     val currentIndex: Int = -1,
     val isPlaying: Boolean = false,
     val isBuffering: Boolean = false,
@@ -130,6 +177,10 @@ data class PlaybackUiState(
     val djMode: DjMode = DjMode.OFF,
     val sleepTimerRemainingSec: Int? = null,
     val signalPath: SignalPathInfo = SignalPathInfo(),
+    val playbackSpeed: Float = 1.0f,
+    val abLoopStartMs: Long? = null,
+    val abLoopEndMs: Long? = null,
+    val activeBookmarkMs: Long? = null,
     val playbackError: String? = null,
     val toastMessage: String? = null,
 )
@@ -149,11 +200,15 @@ class PlaybackController(
     private var trackExtrasJob: Job? = null
     private var toastJob: Job? = null
     private var sleepJob: Job? = null
+    private var queuePersistJob: Job? = null
     private var sessionObserverJob: Job? = null
     private var telemetryObserverJob: Job? = null
 
-    private var currentTrackList: MutableList<PlexMetadata> = mutableListOf()
+    private val queueUidGen = AtomicLong(1L)
+    private var currentEntries: MutableList<QueueEntry> = mutableListOf()
     private val trackStages = mutableMapOf<String, TrackStage>()
+    private val listeners = CopyOnWriteArrayList<PlaybackEventListener>()
+
     private var lastTimelineReportMs: Long = 0L
     private var lastDjHandledTrackKey: String? = null
     private var consecutiveErrors: Int = 0
@@ -161,13 +216,29 @@ class PlaybackController(
     private var activePlaybackSessionId: String = UUID.randomUUID().toString()
     private var scrobbledTrackKey: String? = null
 
-    @Volatile private var cachedSweetFades: Boolean = true
+    // Seek-immune cumulative actual play tracker for external Last.fm / ListenBrainz scrobbling
+    private var currentPlayInstanceKey: String? = null
+    private var currentPlayStartedEpochSec: Long = 0L
+    private var accumulatedPlayMs: Long = 0L
+    private var lastTickerWallMs: Long = 0L
+    private var externalScrobbleFiredForInstance: Boolean = false
+
+    private var lastAutoBookmarkSavedAtMs: Long = 0L
+    private var lastBookmarkTrackKey: String? = null
+    private var skipNextAutoBookmarkRestore: Boolean = false
+
+    @Volatile private var cachedCrossfadeOption: CrossfadeOption = CrossfadeOption.AUTO_RAMP
     @Volatile private var cachedLoudnessEnabled: Boolean = true
     @Volatile private var cachedPureDirect: Boolean = false
     @Volatile private var cachedEqLabel: String = "Reference Flat"
+    @Volatile private var cachedPreampDb: Float = 0f
+    @Volatile private var cachedBalance: Float = 0f
+    @Volatile private var cachedMonoDownmix: Boolean = false
     @Volatile private var cachedSectionId: String? = null
     @Volatile private var cachedIsLocal: Boolean = true
     @Volatile private var latestTelemetry: AudioTelemetry = AudioTelemetry()
+    @Volatile private var userDesiredSpeed: Float = 1.0f
+    @Volatile private var syncSlewActive: Boolean = false
     private var lastCursorSavedMs: Long = 0L
 
     private val _state = MutableStateFlow(PlaybackUiState())
@@ -179,19 +250,49 @@ class PlaybackController(
     private val _savedSession = MutableStateFlow<SavedSessionSummary?>(null)
     val savedSession: StateFlow<SavedSessionSummary?> = _savedSession.asStateFlow()
 
+    private fun currentTracksView(): List<PlexMetadata> = currentEntries.map { it.track }
+
+    private fun nextEntry(track: PlexMetadata): QueueEntry =
+        QueueEntry(uid = queueUidGen.getAndIncrement(), track = track)
+
+    fun addEventListener(listener: PlaybackEventListener) {
+        if (!listeners.contains(listener)) listeners.add(listener)
+    }
+
+    fun removeEventListener(listener: PlaybackEventListener) {
+        listeners.remove(listener)
+    }
+
     init {
         sessionObserverJob = scope.launch {
             repository.sessionFlow.collect { session ->
                 val loudnessChanged = cachedLoudnessEnabled != session.loudnessLevelingEnabled
                 val directChanged = cachedPureDirect != session.pureDirectEnabled
                 val eqChanged = cachedEqLabel != session.eqPreset.label
-                cachedSweetFades = session.sweetFadesEnabled
+                val dspChanged = abs(cachedPreampDb - session.replayGainPreampDb) > 0.01f ||
+                    abs(cachedBalance - session.stereoBalance) > 0.01f ||
+                    cachedMonoDownmix != session.monoDownmixEnabled ||
+                    cachedCrossfadeOption != session.crossfadeOption
+                cachedCrossfadeOption = session.crossfadeOption
                 cachedLoudnessEnabled = session.loudnessLevelingEnabled
                 cachedPureDirect = session.pureDirectEnabled
+                cachedPreampDb = session.replayGainPreampDb
+                cachedBalance = session.stereoBalance
+                cachedMonoDownmix = session.monoDownmixEnabled
                 cachedEqLabel = if (session.pureDirectEnabled) "Bypassed (Pure Direct)" else session.eqPreset.label
                 cachedSectionId = session.musicSectionId
                 cachedIsLocal = session.isLocalConnection
-                if (loudnessChanged || directChanged || eqChanged) {
+                if (directChanged && session.pureDirectEnabled) {
+                    val ctrl = controller
+                    if (ctrl != null) {
+                        ctrl.setPlaybackParameters(PlaybackParameters(1.0f, 1.0f))
+                    }
+                    _state.update { it.copy(playbackSpeed = 1.0f) }
+                } else if (directChanged && !session.pureDirectEnabled && abs(userDesiredSpeed - 1.0f) > 0.01f) {
+                    controller?.setPlaybackParameters(PlaybackParameters(userDesiredSpeed, 1.0f))
+                    _state.update { it.copy(playbackSpeed = userDesiredSpeed) }
+                }
+                if (loudnessChanged || directChanged || eqChanged || dspChanged) {
                     syncFromPlayer()
                 }
             }
@@ -199,7 +300,7 @@ class PlaybackController(
         telemetryObserverJob = scope.launch {
             AudioSpectrumBus.telemetry.collect { telem ->
                 latestTelemetry = telem
-                if (currentTrackList.isNotEmpty()) {
+                if (currentEntries.isNotEmpty()) {
                     syncFromPlayer()
                 }
             }
@@ -220,7 +321,7 @@ class PlaybackController(
                 }
                 syncFromPlayer()
                 startTicker()
-                if (mediaController.mediaItemCount == 0 && currentTrackList.isEmpty()) {
+                if (mediaController.mediaItemCount == 0 && currentEntries.isEmpty()) {
                     loadSavedSessionSummary()
                 }
             }.onFailure {
@@ -239,13 +340,16 @@ class PlaybackController(
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             if (isPlaying) {
                 consecutiveErrors = 0
+                lastTickerWallMs = System.currentTimeMillis()
                 _state.update { it.copy(playbackError = null) }
             } else {
                 AudioSpectrumBus.reset()
                 persistPlaybackCursorNow()
+                maybeSaveLongTrackBookmark(force = true)
             }
             syncFromPlayer()
             reportTimelineNow(if (isPlaying) "playing" else "paused")
+            notifyStateChanged()
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -256,16 +360,34 @@ class PlaybackController(
             }
             syncFromPlayer()
             if (playbackState == Player.STATE_ENDED) {
+                val loopA = _state.value.abLoopStartMs
+                val loopB = _state.value.abLoopEndMs
+                val ctrl = controller
+                if (loopA != null && loopB != null && loopB > loopA && ctrl != null) {
+                    ctrl.seekTo(loopA)
+                    ctrl.play()
+                    return
+                }
                 AudioSpectrumBus.reset()
                 val endedTrack = _state.value.currentTrack
                 val endedKey = endedTrack?.resolvedRatingKey
-                if (!endedKey.isNullOrBlank() && scrobbledTrackKey != endedKey) {
-                    scrobbledTrackKey = endedKey
-                    scope.launch(Dispatchers.IO) {
-                        repository.scrobbleTrack(endedKey)
+                if (!endedKey.isNullOrBlank()) {
+                    scope.launch(Dispatchers.IO) { repository.deleteTrackBookmark(endedKey) }
+                    if (scrobbledTrackKey != endedKey) {
+                        scrobbledTrackKey = endedKey
+                        scope.launch(Dispatchers.IO) { repository.scrobbleTrack(endedKey) }
                     }
                 }
                 reportTimelineNow("stopped")
+                notifyStateChanged()
+            }
+        }
+
+        override fun onPlaybackParametersChanged(playbackParameters: PlaybackParameters) {
+            val spd = playbackParameters.speed
+            if (!syncSlewActive) {
+                _state.update { it.copy(playbackSpeed = spd) }
+                AudioSpectrumBus.publishTelemetry { it.copy(playbackSpeed = spd) }
             }
         }
 
@@ -273,7 +395,7 @@ class PlaybackController(
             AudioSpectrumBus.reset()
             val ctrl = controller ?: return
             val curIdx = ctrl.currentMediaItemIndex
-            val activeTrack = currentTrackList.getOrNull(curIdx)
+            val activeTrack = currentEntries.getOrNull(curIdx)?.track
             val activeKey = activeTrack?.resolvedRatingKey
             Log.e("PleksAmp", "onPlayerError code=${error.errorCodeName} track=${activeTrack?.title}", error)
 
@@ -285,7 +407,6 @@ class PlaybackController(
                 PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE,
             )
 
-            // 1) Retry transient IO error once at last position
             if (isNetworkError && activeKey != null && retriedIoTrackKey != activeKey) {
                 retriedIoTrackKey = activeKey
                 val resumePos = ctrl.currentPosition.coerceAtLeast(0L)
@@ -301,7 +422,6 @@ class PlaybackController(
                 return
             }
 
-            // 2) Fallback state machine: DIRECT_PLAY -> TRANSCODE_FLAC on decoder/container/codec failure
             if (activeTrack != null && activeKey != null && trackStages[activeKey] != TrackStage.TRANSCODE_FLAC) {
                 val fallbackItem = buildMediaItem(activeTrack, cachedLoudnessEnabled, forceTranscode = true)
                 if (fallbackItem != null) {
@@ -316,7 +436,6 @@ class PlaybackController(
                 }
             }
 
-            // 3) Skip after transcode fallback also fails
             consecutiveErrors++
             if (consecutiveErrors >= 3) {
                 ctrl.pause()
@@ -338,29 +457,133 @@ class PlaybackController(
             retriedIoTrackKey = null
             scrobbledTrackKey = null
             activePlaybackSessionId = UUID.randomUUID().toString()
+            // Auto-clear A-B Loop when moving to a new track
+            _state.update { it.copy(abLoopStartMs = null, abLoopEndMs = null, activeBookmarkMs = null) }
+
             val ctrl = controller
             if (ctrl != null && _state.value.sleepTimerRemainingSec == null && ctrl.volume < 0.99f) {
-                val track = currentTrackList.getOrNull(ctrl.currentMediaItemIndex)
-                if (!cachedSweetFades || track == null) {
+                val track = currentEntries.getOrNull(ctrl.currentMediaItemIndex)?.track
+                if (cachedCrossfadeOption == CrossfadeOption.OFF || track == null) {
                     ctrl.volume = 1f
                 }
             }
             syncFromPlayer()
-            val track = currentTrackList.getOrNull(ctrl?.currentMediaItemIndex ?: -1)
+            val track = currentEntries.getOrNull(ctrl?.currentMediaItemIndex ?: -1)?.track
             if (track != null) {
+                beginPlayTracking(track, ctrl?.duration?.coerceAtLeast(track.duration ?: 0L) ?: (track.duration ?: 0L))
                 loadPaletteAndLyrics(track)
                 reportTimelineNow("playing")
                 runGuestDjIfNeeded(track)
+                if (!skipNextAutoBookmarkRestore) {
+                    checkAndRestoreBookmarkForTrack(track)
+                } else {
+                    skipNextAutoBookmarkRestore = false
+                }
             }
+            notifyStateChanged()
         }
 
         override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
             syncFromPlayer()
+            notifyStateChanged()
         }
 
         override fun onRepeatModeChanged(repeatMode: Int) {
             syncFromPlayer()
+            notifyStateChanged()
         }
+    }
+
+    private fun beginPlayTracking(track: PlexMetadata, durationMs: Long) {
+        val instanceKey = "${track.resolvedRatingKey}:${System.currentTimeMillis()}"
+        currentPlayInstanceKey = instanceKey
+        currentPlayStartedEpochSec = System.currentTimeMillis() / 1000L
+        accumulatedPlayMs = 0L
+        lastTickerWallMs = System.currentTimeMillis()
+        externalScrobbleFiredForInstance = false
+        val startedAt = currentPlayStartedEpochSec
+        listeners.forEach { l ->
+            runCatching { l.onTrackStarted(track, durationMs, startedAt) }
+        }
+    }
+
+    private fun notifyStateChanged() {
+        listeners.forEach { l ->
+            runCatching { l.onStateChanged() }
+        }
+    }
+
+    private fun checkAndRestoreBookmarkForTrack(track: PlexMetadata) {
+        val key = track.resolvedRatingKey
+        if (key.isBlank() || lastBookmarkTrackKey == key) return
+        lastBookmarkTrackKey = key
+        val dur = track.duration ?: 0L
+        scope.launch {
+            val saved = repository.getTrackBookmark(key)
+            val resumeTargetMs = when {
+                saved != null && BookmarkPolicy.shouldAutoSave(saved.positionMs, saved.durationMs.coerceAtLeast(dur), 60_000L) -> saved.positionMs
+                dur >= BookmarkPolicy.LONG_TRACK_THRESHOLD_MS &&
+                    track.viewOffset != null &&
+                    BookmarkPolicy.shouldAutoSave(track.viewOffset, dur) -> track.viewOffset
+                else -> null
+            }
+            if (saved != null) {
+                _state.update { it.copy(activeBookmarkMs = saved.positionMs) }
+            }
+            if (resumeTargetMs != null && _state.value.currentTrack?.resolvedRatingKey == key) {
+                val ctrl = controller ?: return@launch
+                if (ctrl.currentPosition < 5_000L) {
+                    ctrl.seekTo(resumeTargetMs)
+                    syncFromPlayer()
+                    showToast("Resumed at ${formatDurationShort(resumeTargetMs)} • Press ⏮ to restart")
+                }
+            }
+        }
+    }
+
+    private fun maybeSaveLongTrackBookmark(force: Boolean) {
+        val ctrl = controller ?: return
+        val track = _state.value.currentTrack ?: return
+        val key = track.resolvedRatingKey
+        if (key.isBlank()) return
+        val pos = ctrl.currentPosition.coerceAtLeast(0L)
+        val dur = ctrl.duration.coerceAtLeast(track.duration ?: 0L)
+        if (BookmarkPolicy.shouldAutoClear(pos, dur)) {
+            if (_state.value.activeBookmarkMs != null) {
+                _state.update { it.copy(activeBookmarkMs = null) }
+            }
+            scope.launch(Dispatchers.IO) { repository.deleteTrackBookmark(key) }
+            return
+        }
+        if (!BookmarkPolicy.shouldAutoSave(pos, dur)) return
+        val now = System.currentTimeMillis()
+        if (!force && now - lastAutoBookmarkSavedAtMs < 10_000L) return
+        lastAutoBookmarkSavedAtMs = now
+        _state.update { it.copy(activeBookmarkMs = pos) }
+        scope.launch(Dispatchers.IO) { repository.saveTrackBookmark(track, pos, dur) }
+    }
+
+    fun dropManualBookmark() {
+        val ctrl = controller ?: return
+        val track = _state.value.currentTrack ?: return
+        val pos = ctrl.currentPosition.coerceAtLeast(0L)
+        val dur = ctrl.duration.coerceAtLeast(track.duration ?: 0L)
+        _state.update { it.copy(activeBookmarkMs = pos) }
+        scope.launch(Dispatchers.IO) { repository.saveTrackBookmark(track, pos, dur) }
+        showToast("Bookmark dropped at ${formatDurationShort(pos)}")
+    }
+
+    fun jumpToBookmark() {
+        val bm = _state.value.activeBookmarkMs ?: return
+        seekTo(bm)
+        showToast("Jumped to bookmark ${formatDurationShort(bm)}")
+    }
+
+    fun clearCurrentBookmark() {
+        val key = _state.value.currentTrack?.resolvedRatingKey ?: return
+        _state.update { it.copy(activeBookmarkMs = null) }
+        scope.launch(Dispatchers.IO) { repository.deleteTrackBookmark(key) }
+        showToast("Bookmark cleared")
     }
 
     private fun buildMediaItem(
@@ -434,6 +657,16 @@ class PlaybackController(
     }
 
     fun playTracks(tracks: List<PlexMetadata>, startIndex: Int = 0, shuffle: Boolean = false) {
+        playTracksAtOffset(tracks, startIndex, positionMs = 0L, shuffle = shuffle, autoPlay = true)
+    }
+
+    fun playTracksAtOffset(
+        tracks: List<PlexMetadata>,
+        startIndex: Int = 0,
+        positionMs: Long = 0L,
+        shuffle: Boolean = false,
+        autoPlay: Boolean = true,
+    ) {
         if (tracks.isEmpty()) return
         backgroundQueueJob?.cancel()
         scope.launch {
@@ -445,8 +678,11 @@ class PlaybackController(
             consecutiveErrors = 0
             retriedIoTrackKey = null
             scrobbledTrackKey = null
+            lastBookmarkTrackKey = null
+            skipNextAutoBookmarkRestore = positionMs > 0L
             activePlaybackSessionId = UUID.randomUUID().toString()
             trackStages.clear()
+            _state.update { it.copy(abLoopStartMs = null, abLoopEndMs = null, activeBookmarkMs = null) }
 
             val orderedTracks = if (shuffle) tracks.shuffled() else tracks
             val initialIdx = if (shuffle) 0 else startIndex.coerceIn(0, orderedTracks.lastIndex)
@@ -461,21 +697,24 @@ class PlaybackController(
                     showToast("No playable audio streams found")
                     return@launch
                 }
-                currentTrackList = pairs.map { it.first }.toMutableList()
+                currentEntries = pairs.map { nextEntry(it.first) }.toMutableList()
                 val resolvedStart = initialIdx.coerceIn(0, pairs.lastIndex)
                 _savedSession.value = null
                 ctrl.volume = 1f
                 ctrl.shuffleModeEnabled = false
-                ctrl.setMediaItems(pairs.map { it.second }, resolvedStart, 0L)
+                ctrl.setMediaItems(pairs.map { it.second }, resolvedStart, positionMs.coerceAtLeast(0L))
                 ctrl.prepare()
-                ctrl.play()
+                if (autoPlay) ctrl.play() else ctrl.pause()
 
-                val activeTrack = currentTrackList[resolvedStart]
+                val activeTrack = currentEntries[resolvedStart].track
+                beginPlayTracking(activeTrack, activeTrack.duration ?: 0L)
                 syncFromPlayer()
-                reportTimelineNow("playing")
+                reportTimelineNow(if (autoPlay) "playing" else "paused")
                 loadPaletteAndLyrics(activeTrack)
                 runGuestDjIfNeeded(activeTrack)
-                persistQueueSnapshot(resolvedStart, 0L)
+                if (!skipNextAutoBookmarkRestore) checkAndRestoreBookmarkForTrack(activeTrack) else skipNextAutoBookmarkRestore = false
+                scheduleQueuePersist(resolvedStart, positionMs.coerceAtLeast(0L))
+                notifyStateChanged()
                 return@launch
             }
 
@@ -489,28 +728,40 @@ class PlaybackController(
                 return@launch
             }
 
-            currentTrackList = mutableListOf(firstHydrated)
+            currentEntries = mutableListOf(nextEntry(firstHydrated))
             _savedSession.value = null
             ctrl.volume = 1f
             ctrl.shuffleModeEnabled = false
-            ctrl.setMediaItems(listOf(firstItem), 0, 0L)
+            ctrl.setMediaItems(listOf(firstItem), 0, positionMs.coerceAtLeast(0L))
             ctrl.prepare()
-            ctrl.play()
+            if (autoPlay) ctrl.play() else ctrl.pause()
+            beginPlayTracking(firstHydrated, firstHydrated.duration ?: 0L)
             syncFromPlayer()
-            reportTimelineNow("playing")
+            reportTimelineNow(if (autoPlay) "playing" else "paused")
             loadPaletteAndLyrics(firstHydrated)
             runGuestDjIfNeeded(firstHydrated)
-            persistQueueSnapshot(0, 0L)
+            if (!skipNextAutoBookmarkRestore) checkAndRestoreBookmarkForTrack(firstHydrated) else skipNextAutoBookmarkRestore = false
+            scheduleQueuePersist(0, positionMs.coerceAtLeast(0L))
+            notifyStateChanged()
 
-            val remaining = orderedTracks.filterIndexed { idx, _ -> idx != initialIdx }
-            if (remaining.isNotEmpty()) {
+            val beforeTracks = orderedTracks.subList(0, initialIdx)
+            val afterTracks = orderedTracks.subList((initialIdx + 1).coerceAtMost(orderedTracks.size), orderedTracks.size)
+            if (beforeTracks.isNotEmpty() || afterTracks.isNotEmpty()) {
                 backgroundQueueJob = scope.launch {
-                    val restPairs = hydrateTracksInParallel(remaining, loudnessEnabled)
-                    if (restPairs.isNotEmpty() && isActive) {
-                        currentTrackList.addAll(restPairs.map { it.first })
-                        ctrl.addMediaItems(restPairs.map { it.second })
+                    val beforePairs = if (beforeTracks.isNotEmpty()) hydrateTracksInParallel(beforeTracks, loudnessEnabled) else emptyList()
+                    val afterPairs = if (afterTracks.isNotEmpty()) hydrateTracksInParallel(afterTracks, loudnessEnabled) else emptyList()
+                    if (isActive && (beforePairs.isNotEmpty() || afterPairs.isNotEmpty())) {
+                        if (beforePairs.isNotEmpty()) {
+                            currentEntries.addAll(0, beforePairs.map { nextEntry(it.first) })
+                            ctrl.addMediaItems(0, beforePairs.map { it.second })
+                        }
+                        if (afterPairs.isNotEmpty()) {
+                            currentEntries.addAll(afterPairs.map { nextEntry(it.first) })
+                            ctrl.addMediaItems(afterPairs.map { it.second })
+                        }
                         syncFromPlayer()
-                        persistQueueSnapshot(ctrl.currentMediaItemIndex.coerceAtLeast(0), ctrl.currentPosition.coerceAtLeast(0L))
+                        scheduleQueuePersist(ctrl.currentMediaItemIndex.coerceAtLeast(0), ctrl.currentPosition.coerceAtLeast(0L))
+                        notifyStateChanged()
                     }
                 }
             }
@@ -521,7 +772,7 @@ class PlaybackController(
         if (tracks.isEmpty()) return
         scope.launch {
             val ctrl = awaitController() ?: return@launch
-            if (currentTrackList.isEmpty()) {
+            if (currentEntries.isEmpty()) {
                 playTracks(tracks, 0, false)
                 return@launch
             }
@@ -533,13 +784,14 @@ class PlaybackController(
             if (ctrl.shuffleModeEnabled) {
                 ctrl.shuffleModeEnabled = false
             }
-            val insertIdx = (ctrl.currentMediaItemIndex + 1).coerceIn(0, currentTrackList.size)
-            currentTrackList.addAll(insertIdx, pairs.map { it.first })
+            val insertIdx = (ctrl.currentMediaItemIndex + 1).coerceIn(0, currentEntries.size)
+            currentEntries.addAll(insertIdx, pairs.map { nextEntry(it.first) })
             ctrl.addMediaItems(insertIdx, pairs.map { it.second })
             syncFromPlayer()
-            persistQueueSnapshot(ctrl.currentMediaItemIndex.coerceAtLeast(0), ctrl.currentPosition.coerceAtLeast(0L))
+            scheduleQueuePersist(ctrl.currentMediaItemIndex.coerceAtLeast(0), ctrl.currentPosition.coerceAtLeast(0L))
             val desc = label ?: if (pairs.size == 1) "\"${pairs.first().first.title}\"" else "${pairs.size} tracks"
             showToast("Playing $desc next")
+            notifyStateChanged()
         }
     }
 
@@ -547,7 +799,7 @@ class PlaybackController(
         if (tracks.isEmpty()) return
         scope.launch {
             val ctrl = awaitController() ?: return@launch
-            if (currentTrackList.isEmpty()) {
+            if (currentEntries.isEmpty()) {
                 playTracks(tracks, 0, false)
                 return@launch
             }
@@ -556,36 +808,61 @@ class PlaybackController(
                 showToast("No playable audio streams found")
                 return@launch
             }
-            currentTrackList.addAll(pairs.map { it.first })
+            currentEntries.addAll(pairs.map { nextEntry(it.first) })
             ctrl.addMediaItems(pairs.map { it.second })
             syncFromPlayer()
-            persistQueueSnapshot(ctrl.currentMediaItemIndex.coerceAtLeast(0), ctrl.currentPosition.coerceAtLeast(0L))
+            scheduleQueuePersist(ctrl.currentMediaItemIndex.coerceAtLeast(0), ctrl.currentPosition.coerceAtLeast(0L))
             val desc = label ?: if (pairs.size == 1) "\"${pairs.first().first.title}\"" else "${pairs.size} tracks"
-            showToast("Added $desc to Up Next queue")
+            showToast("Added $desc to end of queue")
+            notifyStateChanged()
         }
     }
+
+    fun addToEndOfQueue(tracks: List<PlexMetadata>, label: String? = null) = appendToQueue(tracks, label)
+
+    fun moveQueueItem(fromIndex: Int, toIndex: Int): Boolean {
+        val ctrl = controller ?: return false
+        if (fromIndex == toIndex) return false
+        if (fromIndex !in currentEntries.indices || toIndex !in currentEntries.indices) return false
+        if (fromIndex >= ctrl.mediaItemCount || toIndex >= ctrl.mediaItemCount) return false
+        if (ctrl.shuffleModeEnabled) ctrl.shuffleModeEnabled = false
+
+        val entry = currentEntries.removeAt(fromIndex)
+        currentEntries.add(toIndex, entry)
+        ctrl.moveMediaItem(fromIndex, toIndex)
+        syncFromPlayer()
+        scheduleQueuePersist(ctrl.currentMediaItemIndex.coerceAtLeast(0), ctrl.currentPosition.coerceAtLeast(0L))
+        notifyStateChanged()
+        return true
+    }
+
+    fun moveQueueItemUp(index: Int): Boolean = moveQueueItem(index, index - 1)
+
+    fun moveQueueItemDown(index: Int): Boolean = moveQueueItem(index, index + 1)
 
     fun removeFromQueue(index: Int) {
         val ctrl = controller ?: return
         val curIdx = ctrl.currentMediaItemIndex
-        if (index == curIdx || index !in currentTrackList.indices || index >= ctrl.mediaItemCount) return
-        val removed = currentTrackList.removeAt(index)
+        if (index == curIdx || index !in currentEntries.indices || index >= ctrl.mediaItemCount) return
+        val removed = currentEntries.removeAt(index).track
         ctrl.removeMediaItem(index)
         syncFromPlayer()
-        persistQueueSnapshot(ctrl.currentMediaItemIndex.coerceAtLeast(0), ctrl.currentPosition.coerceAtLeast(0L))
+        scheduleQueuePersist(ctrl.currentMediaItemIndex.coerceAtLeast(0), ctrl.currentPosition.coerceAtLeast(0L))
         showToast("Removed \"${removed.title}\" from queue")
+        notifyStateChanged()
     }
 
     fun clearUpcomingQueue() {
         val ctrl = controller ?: return
         val currentIdx = ctrl.currentMediaItemIndex
-        if (currentIdx < 0 || currentIdx >= currentTrackList.lastIndex) return
+        if (currentIdx < 0 || currentIdx >= currentEntries.lastIndex) return
         val removeStart = currentIdx + 1
         ctrl.removeMediaItems(removeStart, ctrl.mediaItemCount)
-        currentTrackList = currentTrackList.take(removeStart).toMutableList()
+        currentEntries = currentEntries.take(removeStart).toMutableList()
         syncFromPlayer()
-        persistQueueSnapshot(currentIdx.coerceAtLeast(0), ctrl.currentPosition.coerceAtLeast(0L))
+        scheduleQueuePersist(currentIdx.coerceAtLeast(0), ctrl.currentPosition.coerceAtLeast(0L))
         showToast("Cleared upcoming queue")
+        notifyStateChanged()
     }
 
     fun cycleDjMode() {
@@ -597,6 +874,7 @@ class PlaybackController(
             lastDjHandledTrackKey = null
             runGuestDjIfNeeded(active)
         }
+        notifyStateChanged()
     }
 
     private fun runGuestDjIfNeeded(track: PlexMetadata) {
@@ -606,10 +884,10 @@ class PlaybackController(
 
         scope.launch {
             val ctrl = controller ?: return@launch
-            val existingKeys = currentTrackList.map { it.resolvedRatingKey }.toSet()
+            val existingKeys = currentEntries.map { it.track.resolvedRatingKey }.toSet()
             val sectionId = cachedSectionId ?: return@launch
             val currentIdx = ctrl.currentMediaItemIndex
-            if (mode == DjMode.FREEZE && (currentTrackList.lastIndex - currentIdx) > 2) return@launch
+            if (mode == DjMode.FREEZE && (currentEntries.lastIndex - currentIdx) > 2) return@launch
 
             val picks = withContext(Dispatchers.IO) {
                 repository.getDjPicksWithFallback(sectionId, mode, track, existingKeys)
@@ -619,36 +897,111 @@ class PlaybackController(
                 val pairs = hydrateTracksInParallel(picks, cachedLoudnessEnabled)
                 if (pairs.isEmpty()) return@launch
                 if (mode == DjMode.FREEZE) {
-                    currentTrackList.addAll(pairs.map { it.first })
+                    currentEntries.addAll(pairs.map { nextEntry(it.first) })
                     ctrl.addMediaItems(pairs.map { it.second })
                 } else {
-                    val insertIdx = (ctrl.currentMediaItemIndex + 1).coerceIn(0, currentTrackList.size)
-                    currentTrackList.addAll(insertIdx, pairs.map { it.first })
+                    val insertIdx = (ctrl.currentMediaItemIndex + 1).coerceIn(0, currentEntries.size)
+                    currentEntries.addAll(insertIdx, pairs.map { nextEntry(it.first) })
                     ctrl.addMediaItems(insertIdx, pairs.map { it.second })
                 }
                 syncFromPlayer()
+                notifyStateChanged()
             }
         }
     }
 
-    fun cycleSleepTimer() {
-        val currentMin = (_state.value.sleepTimerRemainingSec ?: 0) / 60
-        val nextMin = when {
-            _state.value.sleepTimerRemainingSec == null -> 15
-            currentMin <= 15 -> 30
-            currentMin <= 30 -> 60
-            else -> null
+    fun setPlaybackSpeed(speed: Float) {
+        val clamped = speed.coerceIn(0.5f, 2.0f)
+        if (cachedPureDirect && abs(clamped - 1.0f) > 0.01f) {
+            showToast("Disable Pure Direct to adjust playback speed")
+            return
         }
+        userDesiredSpeed = clamped
+        val ctrl = controller
+        if (ctrl != null && !syncSlewActive) {
+            ctrl.setPlaybackParameters(PlaybackParameters(clamped, 1.0f))
+        }
+        _state.update { it.copy(playbackSpeed = clamped) }
+        AudioSpectrumBus.publishTelemetry { it.copy(playbackSpeed = clamped) }
+        scope.launch { repository.setPlaybackSpeed(clamped) }
+        showToast("Speed: ${formatSpeed(clamped)}")
+        notifyStateChanged()
+    }
+
+    fun setSyncSpeedOverride(speed: Float?) {
+        val ctrl = controller ?: return
+        if (speed == null) {
+            syncSlewActive = false
+            val target = if (cachedPureDirect) 1.0f else userDesiredSpeed
+            ctrl.setPlaybackParameters(PlaybackParameters(target, 1.0f))
+        } else {
+            syncSlewActive = true
+            ctrl.setPlaybackParameters(PlaybackParameters(speed.coerceIn(0.95f, 1.05f), 1.0f))
+        }
+    }
+
+    fun toggleAbLoopPoint() {
+        val ctrl = controller ?: return
+        val curA = _state.value.abLoopStartMs
+        val curB = _state.value.abLoopEndMs
+        val pos = ctrl.currentPosition.coerceAtLeast(0L)
+        when {
+            curA == null -> {
+                _state.update { it.copy(abLoopStartMs = pos, abLoopEndMs = null) }
+                showToast("Loop A set at ${formatDurationShort(pos)}")
+            }
+            curB == null -> {
+                if (pos < curA + 500L) {
+                    showToast("Point B must be after Point A (${formatDurationShort(curA)})")
+                    return
+                }
+                _state.update { it.copy(abLoopEndMs = pos) }
+                ctrl.seekTo(curA)
+                showToast("Looping A–B (${formatDurationShort(curA)} → ${formatDurationShort(pos)})")
+            }
+            else -> {
+                clearAbLoop()
+            }
+        }
+    }
+
+    fun clearAbLoop() {
+        if (_state.value.abLoopStartMs != null || _state.value.abLoopEndMs != null) {
+            _state.update { it.copy(abLoopStartMs = null, abLoopEndMs = null) }
+            showToast("A–B loop cleared")
+        }
+    }
+
+    fun suspendForVideo(): Boolean {
+        val ctrl = controller ?: return false
+        val wasPlaying = ctrl.isPlaying
+        if (wasPlaying) {
+            ctrl.pause()
+        }
+        AudioSpectrumBus.reset()
+        persistPlaybackCursorNow()
+        maybeSaveLongTrackBookmark(force = true)
+        return wasPlaying
+    }
+
+    fun resumeAfterVideo(shouldResume: Boolean) {
+        if (!shouldResume) return
+        val ctrl = controller ?: return
+        if (_state.value.sleepTimerRemainingSec == null) ctrl.volume = 1f
+        ctrl.play()
+    }
+
+    fun setSleepTimerMinutes(minutes: Int?) {
         sleepJob?.cancel()
-        if (nextMin == null) {
+        if (minutes == null || minutes <= 0) {
             _state.update { it.copy(sleepTimerRemainingSec = null) }
             controller?.volume = 1f
             showToast("Sleep timer off")
             return
         }
-        var remainingSec = nextMin * 60
+        var remainingSec = minutes * 60
         _state.update { it.copy(sleepTimerRemainingSec = remainingSec) }
-        showToast("Sleep timer set for $nextMin min")
+        showToast("Sleep timer set for $minutes min")
         sleepJob = scope.launch {
             while (remainingSec > 0 && isActive) {
                 delay(1000L)
@@ -665,14 +1018,26 @@ class PlaybackController(
         }
     }
 
+    fun cycleSleepTimer() {
+        val currentMin = (_state.value.sleepTimerRemainingSec ?: 0) / 60
+        val nextMin = when {
+            _state.value.sleepTimerRemainingSec == null -> 15
+            currentMin <= 15 -> 30
+            currentMin <= 30 -> 60
+            else -> null
+        }
+        setSleepTimerMinutes(nextMin)
+    }
+
     fun rateCurrentTrack(starsOutOf5: Int) {
         val track = _state.value.currentTrack ?: return
         val clamped = starsOutOf5.coerceIn(0, 5)
         _state.update { it.copy(currentStarRating = clamped) }
         val idx = _state.value.currentIndex
-        if (idx in currentTrackList.indices) {
-            currentTrackList[idx] = currentTrackList[idx].copy(
-                userRating = if (clamped == 0) null else (clamped * 2).toFloat()
+        if (idx in currentEntries.indices) {
+            val oldEntry = currentEntries[idx]
+            currentEntries[idx] = oldEntry.copy(
+                track = oldEntry.track.copy(userRating = if (clamped == 0) null else (clamped * 2).toFloat())
             )
         }
         scope.launch(Dispatchers.IO) {
@@ -688,14 +1053,25 @@ class PlaybackController(
         }
     }
 
-    fun togglePlayPause() {
+    fun setPlayPause(play: Boolean) {
         val ctrl = controller ?: return
-        if (ctrl.isPlaying) {
-            ctrl.pause()
-        } else {
+        if (play) {
             if (_state.value.sleepTimerRemainingSec == null) ctrl.volume = 1f
             ctrl.play()
+        } else {
+            ctrl.pause()
         }
+    }
+
+    fun stopPlayback() {
+        val ctrl = controller ?: return
+        ctrl.pause()
+        ctrl.seekTo(0L)
+    }
+
+    fun togglePlayPause() {
+        val ctrl = controller ?: return
+        setPlayPause(!ctrl.isPlaying)
     }
 
     fun skipNext() {
@@ -713,9 +1089,10 @@ class PlaybackController(
     fun seekTo(positionMs: Long) {
         val ctrl = controller ?: return
         if (_state.value.sleepTimerRemainingSec == null) ctrl.volume = 1f
-        val target = positionMs.coerceIn(0L, ctrl.duration.coerceAtLeast(0L))
+        val target = positionMs.coerceIn(0L, ctrl.duration.coerceAtLeast(_state.value.durationMs).coerceAtLeast(0L))
         ctrl.seekTo(target)
         syncFromPlayer()
+        notifyStateChanged()
     }
 
     fun seekBy(deltaMs: Long) {
@@ -737,6 +1114,11 @@ class PlaybackController(
         ctrl.shuffleModeEnabled = !ctrl.shuffleModeEnabled
     }
 
+    fun setShuffleEnabled(enabled: Boolean) {
+        val ctrl = controller ?: return
+        ctrl.shuffleModeEnabled = enabled
+    }
+
     fun cycleRepeatMode() {
         val ctrl = controller ?: return
         ctrl.repeatMode = when (ctrl.repeatMode) {
@@ -745,6 +1127,13 @@ class PlaybackController(
             else -> Player.REPEAT_MODE_OFF
         }
     }
+
+    fun setRepeatModeValue(mode: Int) {
+        val ctrl = controller ?: return
+        ctrl.repeatMode = mode.coerceIn(Player.REPEAT_MODE_OFF, Player.REPEAT_MODE_ONE)
+    }
+
+    fun currentPositionMs(): Long = controller?.currentPosition?.coerceAtLeast(0L) ?: _progress.value.positionMs
 
     fun startTrackRadio() {
         val track = _state.value.currentTrack ?: return
@@ -769,13 +1158,13 @@ class PlaybackController(
         if (curIdx == C.INDEX_UNSET || curIdx < 0 || curIdx >= timeline.windowCount) return null
         val nextIdx = timeline.getNextWindowIndex(curIdx, ctrl.repeatMode, ctrl.shuffleModeEnabled)
         if (nextIdx == C.INDEX_UNSET) return null
-        return currentTrackList.getOrNull(nextIdx)
+        return currentEntries.getOrNull(nextIdx)?.track
     }
 
     private fun syncFromPlayer() {
         val ctrl = controller ?: return
         val idx = ctrl.currentMediaItemIndex
-        val track = currentTrackList.getOrNull(idx)
+        val track = currentEntries.getOrNull(idx)?.track
         val nextTrack = resolveNextTrack(ctrl)
         val dur = ctrl.duration.coerceAtLeast(track?.duration ?: 0L)
         val pos = ctrl.currentPosition.coerceAtLeast(0L)
@@ -786,12 +1175,17 @@ class PlaybackController(
         val stream = track?.audioStream
         val gainVal = stream?.gain?.toFloatOrNull()
         val peakVal = stream?.peak?.toFloatOrNull()
-        val gainStr = when {
-            cachedPureDirect -> "Bypassed (Pure Direct)"
-            !cachedLoudnessEnabled -> "Bypassed (Leveling Off)"
-            gainVal != null && peakVal != null -> String.format("%+.1f dB (Peak %.2f)", gainVal, peakVal)
-            gainVal != null -> String.format("%+.1f dB ReplayGain", gainVal)
-            else -> "Unity (0.0 dB)"
+        val gainStr = buildString {
+            when {
+                cachedPureDirect -> append("Bypassed (Pure Direct)")
+                !cachedLoudnessEnabled -> append("Bypassed (Leveling Off)")
+                gainVal != null && peakVal != null -> append(String.format("%+.1f dB (Peak %.2f)", gainVal, peakVal))
+                gainVal != null -> append(String.format("%+.1f dB ReplayGain", gainVal))
+                else -> append("Unity (0.0 dB)")
+            }
+            if (!cachedPureDirect && abs(cachedPreampDb) > 0.05f) {
+                append(String.format(" • %+.1f dB Preamp", cachedPreampDb))
+            }
         }
 
         val liveRateStr = if (telem.sampleRateHz > 0) {
@@ -809,7 +1203,7 @@ class PlaybackController(
             if (cachedPureDirect) {
                 append(" • Bit-Perfect")
             } else {
-                append(" • Gapless")
+                append(" • ${cachedCrossfadeOption.label}")
             }
         }
 
@@ -822,6 +1216,11 @@ class PlaybackController(
                 if (telem.hardwareDirectSupported) append(" (HW Direct)")
             } else {
                 append(" • $cachedEqLabel")
+                if (cachedMonoDownmix) append(" • Mono")
+                if (abs(cachedBalance) > 0.05f) {
+                    val side = if (cachedBalance < 0f) "L${(-cachedBalance * 100).toInt()}%" else "R${(cachedBalance * 100).toInt()}%"
+                    append(" • Bal $side")
+                }
             }
         }
 
@@ -832,12 +1231,16 @@ class PlaybackController(
             outputEngine = outputStr,
         )
 
+        val entriesSnapshot = currentEntries.toList()
+        val tracksSnapshot = entriesSnapshot.map { it.track }
+
         _progress.value = PlaybackProgress(positionMs = pos, durationMs = dur)
         _state.update { prev ->
             prev.copy(
                 currentTrack = track,
                 nextTrack = nextTrack,
-                queue = currentTrackList.toList(),
+                queue = tracksSnapshot,
+                queueEntries = entriesSnapshot,
                 currentIndex = idx,
                 isPlaying = ctrl.isPlaying,
                 isBuffering = ctrl.playbackState == Player.STATE_BUFFERING,
@@ -856,46 +1259,60 @@ class PlaybackController(
         tickerJob?.cancel()
         tickerJob = scope.launch {
             var tickCount = 0
+            lastTickerWallMs = System.currentTimeMillis()
             while (isActive) {
                 val ctrl = controller
+                val loopA = _state.value.abLoopStartMs
+                val loopB = _state.value.abLoopEndMs
+                val abActive = loopA != null && loopB != null && loopB > loopA
+                val cadenceMs = if (abActive) 25L else 60L
+
                 if (ctrl != null && ctrl.isPlaying) {
+                    val nowWall = System.currentTimeMillis()
+                    val wallDelta = (nowWall - lastTickerWallMs).coerceIn(0L, 1_500L)
+                    lastTickerWallMs = nowWall
+                    accumulatedPlayMs += wallDelta
+
                     val pos = ctrl.currentPosition.coerceAtLeast(0L)
                     val dur = ctrl.duration.coerceAtLeast(0L)
 
                     val curIdx = ctrl.currentMediaItemIndex
-                    val curTrack = currentTrackList.getOrNull(curIdx)
+                    val curTrack = currentEntries.getOrNull(curIdx)?.track
                     val nextTrack = resolveNextTrack(ctrl)
                     val sameAlbumNext = curTrack != null && nextTrack != null &&
                         !curTrack.parentRatingKey.isNullOrBlank() &&
                         curTrack.parentRatingKey == nextTrack.parentRatingKey
 
-                    if (_state.value.sleepTimerRemainingSec == null && !cachedPureDirect && dur > 10_000L && nextTrack != null && !sameAlbumNext) {
-                        if (cachedSweetFades) {
-                            val endFadeMs = RampParser.parseEndFadeMs(curTrack?.audioStream?.endRamp)
-                            val startFadeMs = RampParser.parseStartFadeMs(curTrack?.audioStream?.startRamp)
-                            val remainingMs = dur - pos
-                            val targetVol = when {
-                                remainingMs in 1L..endFadeMs -> {
-                                    val t = (remainingMs / endFadeMs.toFloat()).coerceIn(0f, 1f)
-                                    (0.14f + 0.86f * 0.5f * (1f - cos(PI * t).toFloat()))
-                                }
-                                pos in 0L..startFadeMs -> {
-                                    val t = (pos / startFadeMs.toFloat()).coerceIn(0f, 1f)
-                                    (0.25f + 0.75f * 0.5f * (1f - cos(PI * t).toFloat()))
-                                }
-                                else -> 1f
-                            }
-                            if (abs(ctrl.volume - targetVol) > 0.015f) {
-                                ctrl.volume = targetVol
-                            }
-                        } else if (ctrl.volume < 0.99f) {
-                            ctrl.volume = 1f
+                    // Precision A-B loop check
+                    if (abActive && shouldTriggerAbLoop(pos, loopA!!, loopB!!, _state.value.playbackSpeed)) {
+                        ctrl.seekTo(loopA)
+                    }
+
+                    // Single-player configurable Sweet Fades (bypassed on Pure Direct, same-album gapless, A-B loop, and Repeat One)
+                    if (_state.value.sleepTimerRemainingSec == null &&
+                        !cachedPureDirect &&
+                        !abActive &&
+                        ctrl.repeatMode != Player.REPEAT_MODE_ONE &&
+                        dur > 10_000L &&
+                        nextTrack != null &&
+                        !sameAlbumNext
+                    ) {
+                        val targetVol = computeSweetFadeVolume(
+                            positionMs = pos,
+                            durationMs = dur,
+                            crossfadeOption = cachedCrossfadeOption,
+                            startRamp = curTrack?.audioStream?.startRamp,
+                            endRamp = curTrack?.audioStream?.endRamp,
+                        )
+                        if (abs(ctrl.volume - targetVol) > 0.015f) {
+                            ctrl.volume = targetVol
                         }
                     } else if (_state.value.sleepTimerRemainingSec == null && ctrl.volume < 0.99f) {
                         ctrl.volume = 1f
                     }
 
-                    if (tickCount % 4 == 0) {
+                    val uiEvery = if (abActive) 8 else 4
+                    if (tickCount % uiEvery == 0) {
                         val effectiveDur = dur.coerceAtLeast(_state.value.durationMs)
                         _progress.value = PlaybackProgress(positionMs = pos, durationMs = effectiveDur)
                         val trackKey = curTrack?.resolvedRatingKey.orEmpty()
@@ -908,23 +1325,35 @@ class PlaybackController(
                                 repository.scrobbleTrack(trackKey)
                             }
                         }
-                        val now = System.currentTimeMillis()
-                        if (now - lastTimelineReportMs > 15_000L) {
-                            lastTimelineReportMs = now
+                        if (curTrack != null &&
+                            !externalScrobbleFiredForInstance &&
+                            ExternalScrobblePolicy.isReached(accumulatedPlayMs, effectiveDur)
+                        ) {
+                            externalScrobbleFiredForInstance = true
+                            val startedAt = currentPlayStartedEpochSec
+                            listeners.forEach { l ->
+                                runCatching { l.onExternalScrobbleReached(curTrack, effectiveDur, startedAt) }
+                            }
+                        }
+                        if (nowWall - lastTimelineReportMs > 15_000L) {
+                            lastTimelineReportMs = nowWall
                             reportTimelineNow("playing")
                         }
-                        if (now - lastCursorSavedMs > 10_000L && curTrack != null) {
-                            lastCursorSavedMs = now
+                        if (nowWall - lastCursorSavedMs > 10_000L && curTrack != null) {
+                            lastCursorSavedMs = nowWall
                             val idxCopy = curIdx.coerceAtLeast(0)
                             val djCopy = _state.value.djMode
                             scope.launch {
                                 repository.savePlaybackCursor(idxCopy, pos, djCopy)
                             }
                         }
+                        maybeSaveLongTrackBookmark(force = false)
                     }
                     tickCount++
+                } else {
+                    lastTickerWallMs = System.currentTimeMillis()
                 }
-                delay(60L)
+                delay(cadenceMs)
             }
         }
     }
@@ -970,7 +1399,7 @@ class PlaybackController(
     private fun loadSavedSessionSummary() {
         scope.launch {
             val saved = repository.loadSavedSession() ?: return@launch
-            if (currentTrackList.isNotEmpty()) return@launch
+            if (currentEntries.isNotEmpty()) return@launch
             val track = saved.tracks.getOrNull(saved.index) ?: return@launch
             _savedSession.value = SavedSessionSummary(
                 trackTitle = track.title,
@@ -1020,34 +1449,39 @@ class PlaybackController(
         savedDjMode: DjMode,
         autoPlay: Boolean,
     ) {
-        currentTrackList = pairs.map { it.first }.toMutableList()
+        currentEntries = pairs.map { nextEntry(it.first) }.toMutableList()
         val startIdx = savedIndex.coerceIn(0, pairs.lastIndex)
         val resumePos = savedPositionMs.coerceAtLeast(0L)
         _savedSession.value = null
+        skipNextAutoBookmarkRestore = resumePos > 0L
         _state.update { it.copy(djMode = savedDjMode) }
         ctrl.volume = 1f
         ctrl.shuffleModeEnabled = false
         ctrl.setMediaItems(pairs.map { it.second }, startIdx, resumePos)
         ctrl.prepare()
         if (autoPlay) ctrl.play()
-        val activeTrack = currentTrackList[startIdx]
+        val activeTrack = currentEntries[startIdx].track
+        beginPlayTracking(activeTrack, activeTrack.duration ?: 0L)
         syncFromPlayer()
         if (autoPlay) reportTimelineNow("playing")
         loadPaletteAndLyrics(activeTrack)
         showToast("Resumed \"${activeTrack.title}\"")
+        notifyStateChanged()
     }
 
-    private fun persistQueueSnapshot(index: Int, positionMs: Long) {
-        val snapshot = currentTrackList.toList()
+    private fun scheduleQueuePersist(index: Int, positionMs: Long) {
+        val snapshot = currentTracksView()
         val djCopy = _state.value.djMode
-        scope.launch {
+        queuePersistJob?.cancel()
+        queuePersistJob = scope.launch {
+            delay(350L)
             repository.saveQueueSnapshot(snapshot, index, positionMs, djCopy)
         }
     }
 
     private fun persistPlaybackCursorNow() {
         val ctrl = controller ?: return
-        if (currentTrackList.isEmpty()) return
+        if (currentEntries.isEmpty()) return
         val idx = ctrl.currentMediaItemIndex.coerceAtLeast(0)
         val pos = ctrl.currentPosition.coerceAtLeast(0L)
         val djCopy = _state.value.djMode
@@ -1058,10 +1492,12 @@ class PlaybackController(
     }
 
     fun release() {
+        persistPlaybackCursorNow()
         tickerJob?.cancel()
         backgroundQueueJob?.cancel()
         trackExtrasJob?.cancel()
         sleepJob?.cancel()
+        queuePersistJob?.cancel()
         toastJob?.cancel()
         sessionObserverJob?.cancel()
         telemetryObserverJob?.cancel()
@@ -1076,6 +1512,56 @@ class PlaybackController(
             } else {
                 15_000L
             }
+        }
+
+        fun shouldTriggerAbLoop(posMs: Long, startMs: Long, endMs: Long, speed: Float): Boolean {
+            if (endMs <= startMs) return false
+            val leadMs = (25f * speed.coerceIn(0.5f, 2.0f)).toLong()
+            return posMs >= (endMs - leadMs) || posMs < (startMs - 250L)
+        }
+
+        fun computeSweetFadeVolume(
+            positionMs: Long,
+            durationMs: Long,
+            crossfadeOption: CrossfadeOption,
+            startRamp: String?,
+            endRamp: String?,
+        ): Float {
+            if (crossfadeOption == CrossfadeOption.OFF || durationMs <= 10_000L) return 1.0f
+            val endFadeMs: Long
+            val startFadeMs: Long
+            if (crossfadeOption == CrossfadeOption.AUTO_RAMP) {
+                endFadeMs = RampParser.parseEndFadeMs(endRamp).coerceAtMost(durationMs / 3L)
+                startFadeMs = RampParser.parseStartFadeMs(startRamp).coerceAtMost(durationMs / 3L)
+            } else {
+                val fixedMs = (crossfadeOption.seconds * 1000L).coerceAtMost(durationMs / 3L)
+                endFadeMs = fixedMs
+                startFadeMs = (fixedMs / 2L).coerceAtLeast(500L)
+            }
+            val remainingMs = durationMs - positionMs
+            return when {
+                remainingMs in 1L..endFadeMs -> {
+                    val t = (remainingMs / endFadeMs.toFloat()).coerceIn(0f, 1f)
+                    (0.14f + 0.86f * 0.5f * (1f - cos(PI * t).toFloat()))
+                }
+                positionMs in 0L..startFadeMs -> {
+                    val t = (positionMs / startFadeMs.toFloat()).coerceIn(0f, 1f)
+                    (0.25f + 0.75f * 0.5f * (1f - cos(PI * t).toFloat()))
+                }
+                else -> 1f
+            }
+        }
+
+        private fun formatDurationShort(ms: Long): String {
+            val totalSec = (ms / 1000L).coerceAtLeast(0L)
+            val m = totalSec / 60L
+            val s = totalSec % 60L
+            return "%d:%02d".format(m, s)
+        }
+
+        private fun formatSpeed(speed: Float): String {
+            val s = "%.2f".format(speed).trimEnd('0').trimEnd('.')
+            return "${s}×"
         }
     }
 }

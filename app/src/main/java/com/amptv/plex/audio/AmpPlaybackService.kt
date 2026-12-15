@@ -12,6 +12,7 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.common.Tracks
@@ -182,13 +183,26 @@ class AmpPlaybackService : MediaSessionService() {
                 pureDirectSettingEnabled = session.pureDirectEnabled
                 replayGainProcessor.enabled = loudnessSettingEnabled
                 replayGainProcessor.pureDirectBypass = pureDirectSettingEnabled
+                replayGainProcessor.setPreampDb(session.replayGainPreampDb)
+                replayGainProcessor.setBalance(session.stereoBalance)
+                replayGainProcessor.monoDownmix = session.monoDownmixEnabled
                 eqProcessor.bypass = pureDirectSettingEnabled
                 eqProcessor.lateNightDrc = session.eqPreset.lateNightDrc
                 eqProcessor.setBands(session.activeEqBandsDb)
+                if (pureDirectSettingEnabled) {
+                    val params = player.playbackParameters
+                    if (kotlin.math.abs(params.speed - 1.0f) > 0.005f || kotlin.math.abs(params.pitch - 1.0f) > 0.005f) {
+                        player.setPlaybackParameters(PlaybackParameters(1.0f, 1.0f))
+                    }
+                }
                 AudioSpectrumBus.publishTelemetry {
                     it.copy(
                         pureDirectActive = pureDirectSettingEnabled,
                         eqLabel = if (pureDirectSettingEnabled) "Bypassed (Pure Direct)" else session.eqPreset.label,
+                        preampDb = if (pureDirectSettingEnabled) 0f else session.replayGainPreampDb,
+                        stereoBalance = if (pureDirectSettingEnabled) 0f else session.stereoBalance,
+                        monoDownmix = if (pureDirectSettingEnabled) false else session.monoDownmixEnabled,
+                        crossfadeLabel = if (pureDirectSettingEnabled) "Off (Pure Direct)" else session.crossfadeOption.label,
                     )
                 }
             }

@@ -6,9 +6,13 @@ import com.amptv.plex.data.local.AmpDatabase
 import com.amptv.plex.data.local.AmpSession
 import com.amptv.plex.data.local.AuthStore
 import com.amptv.plex.data.local.CachedMediaEntity
+import com.amptv.plex.data.local.CrossfadeOption
 import com.amptv.plex.data.local.DjMode
 import com.amptv.plex.data.local.EqPreset
+import com.amptv.plex.data.local.PendingScrobbleDao
+import com.amptv.plex.data.local.PlayHistoryEntity
 import com.amptv.plex.data.local.SavedQueueEntity
+import com.amptv.plex.data.local.TrackBookmarkEntity
 import com.amptv.plex.data.local.VisualizerMode
 import com.amptv.plex.data.plex.PlexMedia
 import com.amptv.plex.data.plex.PlexPart
@@ -50,6 +54,11 @@ data class ResolvedServer(
     val bestConnection: PlexConnection,
 )
 
+data class ServerWithLibraries(
+    val server: ResolvedServer,
+    val libraries: List<PlexSection>,
+)
+
 data class PagedMediaResult(
     val items: List<PlexMetadata>,
     val totalSize: Int,
@@ -71,6 +80,7 @@ data class ArtistDetailBundle(
     val albums: List<PlexMetadata>,
     val topTracks: List<PlexMetadata>,
     val similarArtists: List<PlexMetadata>,
+    val musicVideos: List<PlexMetadata> = emptyList(),
 )
 
 data class SavedSessionData(
@@ -141,7 +151,16 @@ class PlexRepository(
     private val _recentlyPlayedVersion = MutableStateFlow(0)
     val recentlyPlayedVersion: StateFlow<Int> = _recentlyPlayedVersion.asStateFlow()
 
+    private val _libraryContextVersion = MutableStateFlow(0)
+    val libraryContextVersion: StateFlow<Int> = _libraryContextVersion.asStateFlow()
+
     val sessionFlow: Flow<AmpSession> = authStore.sessionFlow
+
+    fun pendingScrobbleDao(): PendingScrobbleDao = database.pendingScrobbleDao()
+    fun currentClientId(): String = cachedClientId
+    fun currentServerUrl(): String? = cachedServerUrl
+    fun currentServerToken(): String? = cachedServerToken
+    fun currentSectionId(): String? = cachedSectionId
 
     private val plexTvApi: PlexTvApi by lazy {
         val client = baseOkHttpClient.newBuilder()
@@ -295,7 +314,61 @@ class PlexRepository(
     suspend fun selectMusicLibrary(section: PlexSection) {
         cachedSectionId = section.key
         clearMemoryCaches()
+        database.mediaCacheDao().clearAll()
         authStore.saveMusicSection(section.key, section.title)
+        _libraryContextVersion.value += 1
+    }
+
+    suspend fun getMusicLibraries(): List<PlexSection> = withContext(Dispatchers.IO) {
+        runCatching {
+            requireServerApi().getLibraries().mediaContainer.directories.filter { it.type == "artist" }
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun discoverServersWithMusicLibraries(): List<ServerWithLibraries> = withContext(Dispatchers.IO) {
+        val servers = discoverServers()
+        val client = baseOkHttpClient.newBuilder()
+            .connectTimeout(2500, TimeUnit.MILLISECONDS)
+            .readTimeout(3500, TimeUnit.MILLISECONDS)
+            .build()
+        coroutineScope {
+            servers.map { srv ->
+                async {
+                    val libs = runCatching {
+                        val token = srv.resource.accessToken ?: cachedAccountToken ?: ""
+                        val api = Retrofit.Builder()
+                            .baseUrl("${srv.bestConnection.uri.trimEnd('/')}/")
+                            .client(
+                                client.newBuilder()
+                                    .addInterceptor(PlexHeaderInterceptor({ cachedClientId }, { token }))
+                                    .build()
+                            )
+                            .addConverterFactory(json.asConverterFactory("application/json".toMediaType()))
+                            .build()
+                            .create(PlexServerApi::class.java)
+                        api.getLibraries().mediaContainer.directories.filter { it.type == "artist" }
+                    }.getOrDefault(emptyList())
+                    if (libs.isNotEmpty()) ServerWithLibraries(srv, libs) else null
+                }
+            }.awaitAll().filterNotNull()
+        }
+    }
+
+    suspend fun switchServerAndLibrary(server: ResolvedServer, section: PlexSection) {
+        val token = server.resource.accessToken ?: cachedAccountToken ?: ""
+        authStore.saveServerConnection(
+            serverUrl = server.bestConnection.uri,
+            serverToken = token,
+            serverName = server.resource.name,
+            machineIdentifier = server.resource.clientIdentifier,
+            isLocal = server.bestConnection.local,
+        )
+        bindServer(server.bestConnection.uri, token)
+        cachedSectionId = section.key
+        clearMemoryCaches()
+        database.mediaCacheDao().clearAll()
+        authStore.saveMusicSection(section.key, section.title)
+        _libraryContextVersion.value += 1
     }
 
     suspend fun getHomeHubs(sectionId: String, forceRefresh: Boolean = false): List<PlexHub> {
@@ -448,6 +521,77 @@ class PlexRepository(
         val api = requireServerApi()
         return runCatching { api.getSectionTags(sectionId, tagType).mediaContainer.directories }
             .getOrDefault(emptyList())
+    }
+
+    suspend fun getGenres(sectionId: String): List<PlexSection> = withContext(Dispatchers.IO) {
+        val api = requireServerApi()
+        runCatching { api.getSectionTags(sectionId, "genre", type = 9).mediaContainer.directories }
+            .getOrDefault(emptyList())
+            .filter { it.title.isNotBlank() }
+    }
+
+    suspend fun getRecordLabels(sectionId: String): List<PlexSection> = withContext(Dispatchers.IO) {
+        val api = requireServerApi()
+        runCatching { api.getSectionTags(sectionId, "studio", type = 9).mediaContainer.directories }
+            .getOrDefault(emptyList())
+            .filter { it.title.isNotBlank() }
+    }
+
+    suspend fun getAlbumsByTagPaged(
+        sectionId: String,
+        tagType: String,
+        tagKey: String,
+        sort: String = "year:desc",
+        start: Int = 0,
+        size: Int = 60,
+    ): PagedMediaResult = withContext(Dispatchers.IO) {
+        val api = requireServerApi()
+        val normalized = tagKey.trim()
+        val resp = when (tagType.lowercase()) {
+            "genre" -> api.getLibraryItemsByFilter(
+                sectionId = sectionId,
+                type = 9,
+                sort = sort,
+                genreKey = normalized,
+                startHeader = start,
+                sizeHeader = size,
+                start = start,
+                size = size,
+            )
+            "label", "studio" -> api.getLibraryItemsByFilter(
+                sectionId = sectionId,
+                type = 9,
+                sort = sort,
+                studioKey = normalized,
+                startHeader = start,
+                sizeHeader = size,
+                start = start,
+                size = size,
+            )
+            "collection" -> api.getLibraryItemsByFilter(
+                sectionId = sectionId,
+                type = 9,
+                sort = sort,
+                collectionKey = normalized,
+                startHeader = start,
+                sizeHeader = size,
+                start = start,
+                size = size,
+            )
+            else -> api.getLibraryItems(
+                sectionId = sectionId,
+                type = 9,
+                sort = sort,
+                startHeader = start,
+                sizeHeader = size,
+                start = start,
+                size = size,
+            )
+        }.mediaContainer
+        PagedMediaResult(
+            items = resp.allItems,
+            totalSize = resp.totalSize ?: (start + resp.allItems.size),
+        )
     }
 
     suspend fun getTracksForTag(sectionId: String, tagType: String, tagKey: String): List<PlexMetadata> {
@@ -676,7 +820,11 @@ class PlexRepository(
 
         val api = requireServerApi()
         val artistDef = async(Dispatchers.IO) {
-            runCatching { api.getMetadata(cleanKey, includeRelated = 1).mediaContainer.metadata.firstOrNull() }.getOrNull()
+            runCatching {
+                api.getMetadataWithExtras(cleanKey, includeRelated = 1, includeExtras = 1)
+                    .mediaContainer.metadata.firstOrNull()
+            }.getOrNull()
+                ?: runCatching { api.getMetadata(cleanKey, includeRelated = 1).mediaContainer.metadata.firstOrNull() }.getOrNull()
         }
         val childrenDef = async(Dispatchers.IO) {
             runCatching { api.getChildren(cleanKey).mediaContainer.allItems }.getOrDefault(emptyList())
@@ -690,12 +838,21 @@ class PlexRepository(
                     .filter { it.isPlayableTrack }
             }.getOrDefault(emptyList())
         }
+        val extrasFallbackDef = async(Dispatchers.IO) {
+            runCatching {
+                api.getExtras(cleanKey).mediaContainer.metadata.filter { it.isPlayableVideo }
+            }.getOrDefault(emptyList())
+        }
 
         val artist = artistDef.await()
         val childAlbums = childrenDef.await().filter { !it.key.endsWith("/allLeaves") && it.resolvedRatingKey.isNotBlank() }
         val queryAlbums = queryAlbumsDef.await().filter { !it.key.endsWith("/allLeaves") && it.resolvedRatingKey.isNotBlank() }
         val albums = (childAlbums + queryAlbums).distinctBy { it.resolvedRatingKey }
         val topTracks = topTracksDef.await()
+
+        val inlineVideos = artist?.extras?.metadata?.filter { it.isPlayableVideo }.orEmpty()
+        val musicVideos = (inlineVideos.ifEmpty { extrasFallbackDef.await() })
+            .distinctBy { it.resolvedRatingKey }
 
         val relatedArtists = artist?.related?.hubs
             ?.flatMap { it.items }
@@ -709,6 +866,7 @@ class PlexRepository(
             albums = albums,
             topTracks = topTracks,
             similarArtists = relatedArtists,
+            musicVideos = musicVideos,
         )
         if (artist != null || albums.isNotEmpty()) {
             synchronized(artistDetailCache) { artistDetailCache.put(cacheKey, bundle) }
@@ -741,6 +899,149 @@ class PlexRepository(
             api.getArtistAllTracks(sectionId, artistId = artistRatingKey).mediaContainer.metadata
                 .filter { it.isPlayableTrack }
         }.getOrDefault(emptyList())
+    }
+
+    suspend fun getTrackExtras(ratingKey: String): List<PlexMetadata> = withContext(Dispatchers.IO) {
+        if (ratingKey.isBlank()) return@withContext emptyList()
+        val api = requireServerApi()
+        val inline = runCatching {
+            api.getMetadataWithExtras(ratingKey, includeRelated = 0, includeExtras = 1, includeReviews = 0)
+                .mediaContainer.metadata.firstOrNull()?.extras?.metadata?.filter { it.isPlayableVideo }.orEmpty()
+        }.getOrDefault(emptyList())
+        if (inline.isNotEmpty()) return@withContext inline
+        runCatching {
+            api.getExtras(ratingKey).mediaContainer.metadata.filter { it.isPlayableVideo }
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun computeSonicPath(
+        sectionId: String,
+        startTrackKey: String,
+        endTrackKey: String,
+        maxResults: Int = 6,
+    ): List<PlexMetadata> = withContext(Dispatchers.IO) {
+        if (sectionId.isBlank() || startTrackKey.isBlank() || endTrackKey.isBlank()) return@withContext emptyList()
+        val api = runCatching { requireServerApi() }.getOrNull() ?: return@withContext emptyList()
+        runCatching {
+            api.computeSonicPath(sectionId, startTrackKey, endTrackKey, maxResults = maxResults)
+                .mediaContainer.metadata.filter { it.isPlayableTrack }
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun getMultiArtistTracks(
+        sectionId: String,
+        artistIds: List<String>,
+        sort: String = "random",
+        size: Int = 80,
+    ): List<PlexMetadata> = withContext(Dispatchers.IO) {
+        if (sectionId.isBlank() || artistIds.isEmpty()) return@withContext emptyList()
+        val api = requireServerApi()
+        runCatching {
+            api.getMultiArtistTracks(
+                sectionId = sectionId,
+                artistIdsCsv = artistIds.joinToString(","),
+                sort = sort,
+                size = size,
+            ).mediaContainer.metadata.filter { it.isPlayableTrack }
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun getTracksByGenre(sectionId: String, genreTag: String, size: Int = 30): List<PlexMetadata> = withContext(Dispatchers.IO) {
+        if (sectionId.isBlank() || genreTag.isBlank()) return@withContext emptyList()
+        val api = requireServerApi()
+        runCatching {
+            api.getTracksByGenre(sectionId, genre = genreTag, size = size).mediaContainer.metadata
+                .filter { it.isPlayableTrack }
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun getRandomTracks(sectionId: String, size: Int = 30): List<PlexMetadata> = withContext(Dispatchers.IO) {
+        if (sectionId.isBlank()) return@withContext emptyList()
+        val api = requireServerApi()
+        runCatching {
+            api.getRandomTracks(sectionId, size = size).mediaContainer.metadata.filter { it.isPlayableTrack }
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun getServerPlaybackHistory(
+        sectionId: String? = null,
+        viewedAfterEpochSec: Long? = null,
+        size: Int = 500,
+    ): List<PlexMetadata>? = withContext(Dispatchers.IO) {
+        val api = runCatching { requireServerApi() }.getOrNull() ?: return@withContext null
+        runCatching {
+            api.getPlaybackHistory(
+                sectionId = sectionId,
+                viewedAfterEpochSec = viewedAfterEpochSec,
+                startHeader = 0,
+                sizeHeader = size,
+                start = 0,
+                size = size,
+            ).mediaContainer.metadata
+        }.getOrNull()
+    }
+
+    suspend fun getMostPlayedItems(sectionId: String, type: Int, size: Int = 25): List<PlexMetadata> = withContext(Dispatchers.IO) {
+        if (sectionId.isBlank()) return@withContext emptyList()
+        val api = requireServerApi()
+        runCatching {
+            api.getMostPlayedItems(sectionId, type = type, size = size).mediaContainer.metadata
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun getMetadataByRatingKeys(keys: List<String>): List<PlexMetadata> = withContext(Dispatchers.IO) {
+        val clean = keys.map { it.trim() }.filter { it.isNotBlank() }
+        if (clean.isEmpty()) return@withContext emptyList()
+        val api = runCatching { requireServerApi() }.getOrNull() ?: return@withContext emptyList()
+        coroutineScope {
+            clean.chunked(6).flatMap { chunk ->
+                chunk.map { key ->
+                    async {
+                        runCatching {
+                            api.getMetadata(key, includeRelated = 0).mediaContainer.metadata.firstOrNull()
+                        }.getOrNull()
+                    }
+                }.awaitAll().filterNotNull()
+            }
+        }
+    }
+
+    suspend fun resolvePlayMediaTracks(containerKey: String?, key: String?): Pair<List<PlexMetadata>, Int> = withContext(Dispatchers.IO) {
+        val api = runCatching { requireServerApi() }.getOrNull() ?: return@withContext emptyList<PlexMetadata>() to 0
+        val cleanKey = key?.substringAfterLast("/")?.trim().orEmpty()
+        val targetPath = containerKey?.takeIf { it.isNotBlank() }?.trimStart('/')
+            ?: key?.takeIf { it.isNotBlank() }?.trimStart('/')
+            ?: return@withContext emptyList<PlexMetadata>() to 0
+        val tracks = runCatching {
+            api.getRawContainer(targetPath).mediaContainer.metadata.filter { it.isPlayableTrack }
+        }.getOrDefault(emptyList()).ifEmpty {
+            if (cleanKey.isNotBlank()) {
+                runCatching {
+                    api.getMetadata(cleanKey, includeRelated = 0).mediaContainer.metadata.filter { it.isPlayableTrack }
+                }.getOrDefault(emptyList())
+            } else emptyList()
+        }
+        val startIdx = if (cleanKey.isNotBlank()) {
+            tracks.indexOfFirst { it.resolvedRatingKey == cleanKey || it.key.endsWith("/$cleanKey") }.coerceAtLeast(0)
+        } else 0
+        tracks to startIdx
+    }
+
+    fun buildVideoDirectUrl(extra: PlexMetadata): String? {
+        val partKey = extra.primaryPart?.key ?: return null
+        val base = cachedServerUrl ?: return null
+        val token = cachedServerToken ?: return null
+        return "$base$partKey?X-Plex-Token=$token"
+    }
+
+    fun buildVideoHlsUrl(extra: PlexMetadata): String? {
+        val key = extra.resolvedRatingKey.takeIf { it.isNotBlank() } ?: return null
+        val base = cachedServerUrl ?: return null
+        val token = cachedServerToken ?: return null
+        val pathEnc = URLEncoder.encode("/library/metadata/$key", "UTF-8")
+        val sidEnc = URLEncoder.encode(cachedClientId.ifBlank { "pleksamp-tv" }, "UTF-8")
+        val tokEnc = URLEncoder.encode(token, "UTF-8")
+        return "$base/video/:/transcode/universal/start.m3u8?path=$pathEnc&mediaIndex=0&partIndex=0&protocol=hls&directPlay=0&directStream=1&videoQuality=100&maxVideoBitrate=20000&X-Plex-Session-Identifier=$sidEnc&X-Plex-Token=$tokEnc"
     }
 
     suspend fun getSonicallySimilarTracks(trackRatingKey: String): List<PlexMetadata> {
@@ -1046,6 +1347,39 @@ class PlexRepository(
         }.isSuccess
     }
 
+    suspend fun renamePlaylist(playlistRatingKey: String, newTitle: String): Boolean = withContext(Dispatchers.IO) {
+        val cleanTitle = newTitle.trim()
+        if (playlistRatingKey.isBlank() || cleanTitle.isBlank()) return@withContext false
+        runCatching {
+            requireServerApi().renamePlaylist(playlistRatingKey, cleanTitle).isSuccessful
+        }.getOrDefault(false)
+    }
+
+    suspend fun deletePlaylist(playlistRatingKey: String): Boolean = withContext(Dispatchers.IO) {
+        if (playlistRatingKey.isBlank()) return@withContext false
+        runCatching {
+            requireServerApi().deletePlaylist(playlistRatingKey).isSuccessful
+        }.getOrDefault(false)
+    }
+
+    suspend fun removePlaylistItem(playlistRatingKey: String, playlistItemId: Long): Boolean = withContext(Dispatchers.IO) {
+        if (playlistRatingKey.isBlank() || playlistItemId <= 0L) return@withContext false
+        runCatching {
+            requireServerApi().removePlaylistItem(playlistRatingKey, playlistItemId).isSuccessful
+        }.getOrDefault(false)
+    }
+
+    suspend fun movePlaylistItem(
+        playlistRatingKey: String,
+        playlistItemId: Long,
+        afterPlaylistItemId: Long?,
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (playlistRatingKey.isBlank() || playlistItemId <= 0L) return@withContext false
+        runCatching {
+            requireServerApi().movePlaylistItem(playlistRatingKey, playlistItemId, afterPlaylistItemId).isSuccessful
+        }.getOrDefault(false)
+    }
+
     suspend fun saveQueueSnapshot(tracks: List<PlexMetadata>, index: Int, positionMs: Long, djMode: DjMode) {
         withContext(Dispatchers.IO) {
             runCatching {
@@ -1078,9 +1412,8 @@ class PlexRepository(
                         endRamp = s?.endRamp,
                     )
                 }
-                database.savedQueueDao().clear()
+                database.savedQueueDao().replaceAll(entities)
                 if (entities.isNotEmpty()) {
-                    database.savedQueueDao().insertAll(entities)
                     authStore.savePlaybackCursor(index, positionMs, djMode)
                 } else {
                     authStore.clearPlaybackCursor()
@@ -1216,13 +1549,103 @@ class PlexRepository(
         return buildLosslessTranscodeUrl(base, token, cachedClientId, ratingKey)
     }
 
+    suspend fun getTrackBookmark(ratingKey: String): TrackBookmarkEntity? = withContext(Dispatchers.IO) {
+        if (ratingKey.isBlank()) null else runCatching { database.trackBookmarkDao().getBookmark(ratingKey) }.getOrNull()
+    }
+
+    suspend fun getRecentBookmarks(limit: Int = 10): List<TrackBookmarkEntity> = withContext(Dispatchers.IO) {
+        runCatching { database.trackBookmarkDao().getRecentBookmarks(limit) }.getOrDefault(emptyList())
+    }
+
+    suspend fun saveTrackBookmark(track: PlexMetadata, positionMs: Long, durationMs: Long) {
+        val key = track.resolvedRatingKey
+        if (key.isBlank()) return
+        withContext(Dispatchers.IO) {
+            runCatching {
+                database.trackBookmarkDao().upsert(
+                    TrackBookmarkEntity(
+                        ratingKey = key,
+                        title = track.title,
+                        artist = track.grandparentTitle ?: track.parentTitle ?: "Unknown Artist",
+                        thumb = track.bestThumb,
+                        positionMs = positionMs.coerceAtLeast(0L),
+                        durationMs = durationMs.coerceAtLeast(0L),
+                        updatedAt = System.currentTimeMillis(),
+                    )
+                )
+            }
+        }
+    }
+
+    suspend fun deleteTrackBookmark(ratingKey: String) {
+        if (ratingKey.isBlank()) return
+        withContext(Dispatchers.IO) {
+            runCatching { database.trackBookmarkDao().delete(ratingKey) }
+        }
+    }
+
+    suspend fun recordLocalPlayHistory(track: PlexMetadata, playedAtMs: Long = System.currentTimeMillis()) {
+        val key = track.resolvedRatingKey
+        if (key.isBlank()) return
+        withContext(Dispatchers.IO) {
+            runCatching {
+                database.playHistoryDao().insert(
+                    PlayHistoryEntity(
+                        ratingKey = key,
+                        title = track.title,
+                        artistName = track.grandparentTitle ?: "Unknown Artist",
+                        albumTitle = track.parentTitle ?: "",
+                        artistKey = track.grandparentRatingKey,
+                        albumKey = track.parentRatingKey,
+                        thumb = track.bestThumb,
+                        durationMs = track.duration ?: 0L,
+                        playedAt = playedAtMs,
+                    )
+                )
+                database.playHistoryDao().pruneOld(2000)
+            }
+        }
+    }
+
+    suspend fun getLocalPlayHistorySince(sinceMs: Long): List<PlayHistoryEntity> = withContext(Dispatchers.IO) {
+        runCatching {
+            if (sinceMs <= 0L) database.playHistoryDao().getAll(1500)
+            else database.playHistoryDao().getSince(sinceMs)
+        }.getOrDefault(emptyList())
+    }
+
     suspend fun setLoudnessLeveling(enabled: Boolean) = authStore.setLoudnessLeveling(enabled)
     suspend fun setSweetFades(enabled: Boolean) = authStore.setSweetFades(enabled)
+    suspend fun setCrossfadeOption(option: CrossfadeOption) = authStore.setCrossfadeOption(option)
+    suspend fun setReplayGainPreampDb(db: Float) = authStore.setReplayGainPreampDb(db)
+    suspend fun setStereoBalance(balance: Float) = authStore.setStereoBalance(balance)
+    suspend fun setMonoDownmix(enabled: Boolean) = authStore.setMonoDownmix(enabled)
+    suspend fun setPlaybackSpeed(speed: Float) = authStore.setPlaybackSpeed(speed)
     suspend fun setAmbientMode(enabled: Boolean) = authStore.setAmbientMode(enabled)
     suspend fun setVisualizerMode(mode: VisualizerMode) = authStore.setVisualizerMode(mode)
     suspend fun setPureDirect(enabled: Boolean) = authStore.setPureDirect(enabled)
     suspend fun setEqPreset(preset: EqPreset) = authStore.setEqPreset(preset)
     suspend fun setCustomEqBands(bandsDb: List<Float>) = authStore.setCustomEqBands(bandsDb)
+    suspend fun setLanServerEnabled(enabled: Boolean) = authStore.setLanServerEnabled(enabled)
+    suspend fun setPlexCompanionEnabled(enabled: Boolean) = authStore.setPlexCompanionEnabled(enabled)
+    suspend fun setPartyJukeboxEnabled(enabled: Boolean) = authStore.setPartyJukeboxEnabled(enabled)
+    suspend fun rotatePartyPin(): String = authStore.rotatePartyPin()
+    suspend fun setLanDeviceName(name: String) = authStore.setLanDeviceName(name)
+    suspend fun setSyncAvrOffsetMs(offsetMs: Int) = authStore.setSyncAvrOffsetMs(offsetMs)
+    suspend fun saveListenBrainzConfig(enabled: Boolean, token: String, username: String = "") =
+        authStore.saveListenBrainzConfig(enabled, token, username)
+    suspend fun saveLastFmConfig(
+        enabled: Boolean,
+        apiKey: String = "",
+        apiSecret: String = "",
+        sessionKey: String = "",
+        username: String = "",
+    ) = authStore.saveLastFmConfig(enabled, apiKey, apiSecret, sessionKey, username)
+    suspend fun clearLastFmSession() = authStore.clearLastFmSession()
+    suspend fun clearListenBrainzSession() = authStore.clearListenBrainzSession()
+    suspend fun setLastUpdateCheckMs(ms: Long) = authStore.setLastUpdateCheckMs(ms)
+    suspend fun setDismissedUpdateVersion(version: String) = authStore.setDismissedUpdateVersion(version)
+    suspend fun setUpdateCheckOnLaunch(enabled: Boolean) = authStore.setUpdateCheckOnLaunch(enabled)
 
     fun clearMemoryCaches() {
         synchronized(albumDetailCache) { albumDetailCache.evictAll() }

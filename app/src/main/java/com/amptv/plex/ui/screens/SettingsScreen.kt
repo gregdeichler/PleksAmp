@@ -1,5 +1,6 @@
 package com.amptv.plex.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -14,24 +15,34 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Cast
 import androidx.compose.material.icons.rounded.CleaningServices
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.HighQuality
+import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.People
+import androidx.compose.material.icons.rounded.PhoneAndroid
+import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Slideshow
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -59,8 +70,10 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
-import androidx.activity.compose.BackHandler
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.amptv.plex.AmpTvApplication
 import com.amptv.plex.BuildConfig
 import com.amptv.plex.audio.AudioSpectrumBus
@@ -70,7 +83,9 @@ import com.amptv.plex.data.local.EqPreset
 import com.amptv.plex.data.repository.PlexRepository
 import com.amptv.plex.ui.components.AmpPillButton
 import com.amptv.plex.ui.theme.AmpColors
+import com.amptv.plex.update.UpdateUiState
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 import kotlin.math.ln
 import kotlin.math.roundToInt
 
@@ -80,53 +95,93 @@ fun SettingsScreen(
     repository: PlexRepository,
     accentColor: Color = AmpColors.Amber,
     onOpenProfileSwitch: () -> Unit,
+    onOpenServerLibrarySwitcher: () -> Unit = {},
+    onOpenConnectModal: () -> Unit = {},
     onPreviewScreensaver: () -> Unit = {},
     onSignedOut: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val app = LocalContext.current.applicationContext as? AmpTvApplication
     val telemetry by AudioSpectrumBus.telemetry.collectAsState()
+    val updateState by (app?.githubUpdateManager?.state?.collectAsState() ?: remember { mutableStateOf<UpdateUiState>(UpdateUiState.Idle) })
+    val pendingScrobbles by (app?.scrobbleManager?.pendingCount?.collectAsState() ?: remember { mutableStateOf(0) })
+    val scrobbleStatus by (app?.scrobbleManager?.statusMessage?.collectAsState() ?: remember { mutableStateOf<String?>(null) })
+    val lanState by (app?.lanServiceManager?.uiState?.collectAsState() ?: remember { mutableStateOf(com.amptv.plex.lan.LanServerUiState()) })
+
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var lastCrash by remember { mutableStateOf(app?.readLastCrashSummary()) }
+    var showLbDialog by remember { mutableStateOf(false) }
+    var showLfmDialog by remember { mutableStateOf(false) }
+
+    val listState = rememberLazyListState()
+
+    val jumpTargets = remember {
+        listOf(
+            "Audio" to 1,
+            "EQ" to 2,
+            "Connect" to 3,
+            "Scrobbling" to 4,
+            "Visual" to 5,
+            "System" to 6,
+            "Updates" to 7,
+        )
+    }
 
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 36.dp, vertical = 28.dp),
+        contentPadding = PaddingValues(horizontal = 36.dp, vertical = 24.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
+        // item index 0
         item(key = "settings_header") {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Column {
-                    Text(
-                        text = "Settings",
-                        style = MaterialTheme.typography.displaySmall,
-                        color = AmpColors.TextPrimary,
-                    )
-                    Text(
-                        text = "PleksAmp v${BuildConfig.VERSION_NAME}",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = accentColor,
-                    )
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column {
+                        Text(
+                            text = "Settings",
+                            style = MaterialTheme.typography.displaySmall,
+                            color = AmpColors.TextPrimary,
+                        )
+                        Text(
+                            text = "PleksAmp v${BuildConfig.VERSION_NAME} • ${session.serverName ?: "Plex"} (${session.musicSectionTitle ?: "—"})",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = accentColor,
+                        )
+                    }
+                }
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    itemsIndexed(jumpTargets, key = { _, p -> "jmp_${p.first}" }) { _, (label, targetIdx) ->
+                        AmpPillButton(
+                            label = label,
+                            compact = true,
+                            accentColor = accentColor,
+                            onClick = { scope.launch { listState.animateScrollToItem(targetIdx) } },
+                        )
+                    }
                 }
             }
         }
 
+        // item index 1: Audio Engine & DSP Tuning
         item(key = "settings_audio") {
             val directSubtitle = if (session.pureDirectEnabled) {
-                "Pure Direct ACTIVE: 10-Band EQ, ReplayGain, and Sweet Fades are bit-bypassed" +
+                "Pure Direct ACTIVE: EQ, ReplayGain, Preamp, Balance, Mono & Crossfade are bit-bypassed" +
                     if (telemetry.hardwareDirectSupported) " • Hardware Direct PCM ready" else ""
             } else {
-                "Playback DSP, Pure Direct bit-perfect bypass, loudness leveling, and ramp-aware Sweet Fades"
+                "Pure Direct bypass, loudness leveling, preamp (${String.format("%+.1fdB", session.replayGainPreampDb)}), crossfade (${session.crossfadeOption.label}), balance & mono"
             }
-            SettingsCard(title = "Audio Engine", subtitle = directSubtitle) {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            SettingsCard(title = "Audio Engine & Tuning", subtitle = directSubtitle) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     item(key = "pure_direct_toggle") {
                         AmpPillButton(
                             label = "Pure Direct: ${if (session.pureDirectEnabled) "ON" else "OFF"}",
                             icon = Icons.Rounded.HighQuality,
+                            compact = true,
                             selected = session.pureDirectEnabled,
                             accentColor = accentColor,
                             onClick = { scope.launch { repository.setPureDirect(!session.pureDirectEnabled) } },
@@ -136,24 +191,93 @@ fun SettingsScreen(
                         AmpPillButton(
                             label = "Loudness Leveling: ${if (session.loudnessLevelingEnabled) "ON" else "OFF"}",
                             icon = Icons.Rounded.Equalizer,
+                            compact = true,
                             selected = session.loudnessLevelingEnabled && !session.pureDirectEnabled,
                             accentColor = accentColor,
                             onClick = { scope.launch { repository.setLoudnessLeveling(!session.loudnessLevelingEnabled) } },
                         )
                     }
-                    item(key = "sweet_fades_toggle") {
+                    item(key = "crossfade_cycle") {
                         AmpPillButton(
-                            label = "Sweet Fades: ${if (session.sweetFadesEnabled) "ON" else "OFF"}",
+                            label = "Crossfade: ${session.crossfadeOption.label}",
                             icon = Icons.Rounded.Tune,
-                            selected = session.sweetFadesEnabled && !session.pureDirectEnabled,
+                            compact = true,
+                            selected = session.crossfadeOption != com.amptv.plex.data.local.CrossfadeOption.OFF && !session.pureDirectEnabled,
                             accentColor = accentColor,
-                            onClick = { scope.launch { repository.setSweetFades(!session.sweetFadesEnabled) } },
+                            onClick = { scope.launch { repository.setCrossfadeOption(session.crossfadeOption.next()) } },
+                        )
+                    }
+                    item(key = "mono_toggle") {
+                        AmpPillButton(
+                            label = "Mono: ${if (session.monoDownmixEnabled) "ON" else "OFF"}",
+                            compact = true,
+                            selected = session.monoDownmixEnabled && !session.pureDirectEnabled,
+                            accentColor = accentColor,
+                            onClick = { scope.launch { repository.setMonoDownmix(!session.monoDownmixEnabled) } },
+                        )
+                    }
+                }
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item(key = "preamp_minus") {
+                        AmpPillButton(
+                            label = "Preamp -0.5",
+                            compact = true,
+                            accentColor = accentColor,
+                            onClick = { scope.launch { repository.setReplayGainPreampDb((session.replayGainPreampDb - 0.5f).coerceAtLeast(-6f)) } },
+                        )
+                    }
+                    item(key = "preamp_val") {
+                        AmpPillButton(
+                            label = String.format("Preamp: %+.1f dB", session.replayGainPreampDb),
+                            compact = true,
+                            selected = abs(session.replayGainPreampDb) > 0.05f && !session.pureDirectEnabled,
+                            accentColor = accentColor,
+                            onClick = { scope.launch { repository.setReplayGainPreampDb(0f) } },
+                        )
+                    }
+                    item(key = "preamp_plus") {
+                        AmpPillButton(
+                            label = "Preamp +0.5",
+                            compact = true,
+                            accentColor = accentColor,
+                            onClick = { scope.launch { repository.setReplayGainPreampDb((session.replayGainPreampDb + 0.5f).coerceAtMost(6f)) } },
+                        )
+                    }
+                    item(key = "bal_l") {
+                        AmpPillButton(
+                            label = "Bal L",
+                            compact = true,
+                            accentColor = accentColor,
+                            onClick = { scope.launch { repository.setStereoBalance((session.stereoBalance - 0.25f).coerceAtLeast(-1f)) } },
+                        )
+                    }
+                    item(key = "bal_c") {
+                        val balStr = when {
+                            abs(session.stereoBalance) < 0.05f -> "Balance: Center"
+                            session.stereoBalance < 0f -> "Balance: L ${(-session.stereoBalance * 100).roundToInt()}%"
+                            else -> "Balance: R ${(session.stereoBalance * 100).roundToInt()}%"
+                        }
+                        AmpPillButton(
+                            label = balStr,
+                            compact = true,
+                            selected = abs(session.stereoBalance) > 0.05f && !session.pureDirectEnabled,
+                            accentColor = accentColor,
+                            onClick = { scope.launch { repository.setStereoBalance(0f) } },
+                        )
+                    }
+                    item(key = "bal_r") {
+                        AmpPillButton(
+                            label = "Bal R",
+                            compact = true,
+                            accentColor = accentColor,
+                            onClick = { scope.launch { repository.setStereoBalance((session.stereoBalance + 0.25f).coerceAtMost(1f)) } },
                         )
                     }
                 }
             }
         }
 
+        // item index 2: 10-Band EQ
         item(key = "settings_eq") {
             val activeBands = session.activeEqBandsDb
             val eqSubtitle = if (session.pureDirectEnabled) {
@@ -169,15 +293,7 @@ fun SettingsScreen(
                             compact = true,
                             selected = session.eqPreset == preset && !session.pureDirectEnabled,
                             accentColor = accentColor,
-                            onClick = {
-                                scope.launch {
-                                    if (preset != EqPreset.CUSTOM) {
-                                        repository.setEqPreset(preset)
-                                    } else {
-                                        repository.setEqPreset(EqPreset.CUSTOM)
-                                    }
-                                }
-                            },
+                            onClick = { scope.launch { repository.setEqPreset(preset) } },
                         )
                     }
                     item(key = "eq_reset") {
@@ -195,14 +311,12 @@ fun SettingsScreen(
                     }
                 }
 
-                // Real-time 10-band frequency response curve preview
                 EqResponseCurveCanvas(
                     bandsDb = activeBands,
                     bypassed = session.pureDirectEnabled,
                     accentColor = accentColor,
                 )
 
-                // 10-Band Interactive Equalizer Sliders (arm with OK to tune ▲/▼ so scrolling isn't trapped)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -218,9 +332,7 @@ fun SettingsScreen(
                             onChangeGain = { newDb ->
                                 val nextBands = activeBands.toMutableList()
                                 nextBands[idx] = newDb.coerceIn(-12f, 12f)
-                                scope.launch {
-                                    repository.setCustomEqBands(nextBands)
-                                }
+                                scope.launch { repository.setCustomEqBands(nextBands) }
                             },
                         )
                     }
@@ -228,6 +340,150 @@ fun SettingsScreen(
             }
         }
 
+        // item index 3: Connect, Phone Web Remote & Multi-Room
+        item(key = "settings_connect") {
+            val lanSub = if (session.lanServerEnabled && lanState.running) {
+                "Active at ${lanState.remoteUrl ?: "http://${lanState.ipAddress}:${lanState.port}/remote"} • Party Mode: ${if (session.partyJukeboxEnabled) "ON (PIN ${lanState.partyPin})" else "OFF"}"
+            } else {
+                "Off by default for zero idle sockets. Enable to use Phone Web Remote QR, Plex Companion Cast, or Whole-Home Sync."
+            }
+            SettingsCard(title = "Connect, Phone Web Remote & Multi-Box Sync", subtitle = lanSub) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    item(key = "lan_toggle") {
+                        AmpPillButton(
+                            label = "TV LAN Server: ${if (session.lanServerEnabled) "ON" else "OFF"}",
+                            icon = Icons.Rounded.PhoneAndroid,
+                            compact = true,
+                            selected = session.lanServerEnabled,
+                            accentColor = accentColor,
+                            onClick = { scope.launch { repository.setLanServerEnabled(!session.lanServerEnabled) } },
+                        )
+                    }
+                    item(key = "companion_toggle") {
+                        AmpPillButton(
+                            label = "Plex Companion: ${if (session.plexCompanionEnabled) "ON" else "OFF"}",
+                            icon = Icons.Rounded.Cast,
+                            compact = true,
+                            selected = session.plexCompanionEnabled,
+                            accentColor = accentColor,
+                            onClick = {
+                                scope.launch {
+                                    if (!session.lanServerEnabled) repository.setLanServerEnabled(true)
+                                    repository.setPlexCompanionEnabled(!session.plexCompanionEnabled)
+                                }
+                            },
+                        )
+                    }
+                    item(key = "party_toggle") {
+                        AmpPillButton(
+                            label = "Party Jukebox: ${if (session.partyJukeboxEnabled) "ON" else "OFF"}",
+                            compact = true,
+                            selected = session.partyJukeboxEnabled,
+                            accentColor = accentColor,
+                            onClick = { scope.launch { repository.setPartyJukeboxEnabled(!session.partyJukeboxEnabled) } },
+                        )
+                    }
+                    item(key = "avr_offset_minus") {
+                        AmpPillButton(
+                            label = "Sync -25ms",
+                            compact = true,
+                            accentColor = accentColor,
+                            onClick = { scope.launch { repository.setSyncAvrOffsetMs((session.syncAvrOffsetMs - 25).coerceAtLeast(-300)) } },
+                        )
+                    }
+                    item(key = "avr_offset_val") {
+                        AmpPillButton(
+                            label = "AVR Offset: ${session.syncAvrOffsetMs}ms",
+                            compact = true,
+                            selected = session.syncAvrOffsetMs != 0,
+                            accentColor = accentColor,
+                            onClick = { scope.launch { repository.setSyncAvrOffsetMs(0) } },
+                        )
+                    }
+                    item(key = "avr_offset_plus") {
+                        AmpPillButton(
+                            label = "Sync +25ms",
+                            compact = true,
+                            accentColor = accentColor,
+                            onClick = { scope.launch { repository.setSyncAvrOffsetMs((session.syncAvrOffsetMs + 25).coerceAtMost(300)) } },
+                        )
+                    }
+                    item(key = "open_connect_qr") {
+                        AmpPillButton(
+                            label = "Open QR & Rooms",
+                            icon = Icons.Rounded.QrCode2,
+                            compact = true,
+                            selected = true,
+                            accentColor = accentColor,
+                            onClick = onOpenConnectModal,
+                        )
+                    }
+                }
+            }
+        }
+
+        // item index 4: Scrobbling
+        item(key = "settings_scrobble") {
+            val lbSummary = if (session.listenBrainzEnabled && session.listenBrainzToken.isNotBlank()) {
+                "ListenBrainz: ${session.listenBrainzUsername.ifBlank { "Connected" }}"
+            } else "ListenBrainz: Off"
+            val lfmSummary = if (session.lastFmEnabled && session.lastFmSessionKey.isNotBlank()) {
+                "Last.fm: ${session.lastFmUsername.ifBlank { "Connected" }}"
+            } else "Last.fm: Off"
+            SettingsCard(
+                title = "External Scrobbling (ListenBrainz & Last.fm)",
+                subtitle = "$lbSummary  •  $lfmSummary  •  Offline Queue: $pendingScrobbles" +
+                    (scrobbleStatus?.let { " • $it" }.orEmpty()),
+            ) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    item(key = "lb_btn") {
+                        AmpPillButton(
+                            label = if (session.listenBrainzEnabled) "ListenBrainz: ON" else "Connect ListenBrainz",
+                            icon = Icons.Rounded.CloudUpload,
+                            compact = true,
+                            selected = session.listenBrainzEnabled,
+                            accentColor = accentColor,
+                            onClick = { showLbDialog = true },
+                        )
+                    }
+                    item(key = "lfm_btn") {
+                        AmpPillButton(
+                            label = if (session.lastFmEnabled) "Last.fm: ON" else "Connect Last.fm",
+                            icon = Icons.Rounded.CloudUpload,
+                            compact = true,
+                            selected = session.lastFmEnabled,
+                            accentColor = accentColor,
+                            onClick = { showLfmDialog = true },
+                        )
+                    }
+                    item(key = "phone_token_tip") {
+                        AmpPillButton(
+                            label = "Enter Tokens via Phone QR",
+                            icon = Icons.Rounded.QrCode2,
+                            compact = true,
+                            accentColor = accentColor,
+                            onClick = onOpenConnectModal,
+                        )
+                    }
+                    if (pendingScrobbles > 0) {
+                        item(key = "flush_scrobbles") {
+                            AmpPillButton(
+                                label = "Flush Pending ($pendingScrobbles)",
+                                icon = Icons.Rounded.Refresh,
+                                compact = true,
+                                accentColor = accentColor,
+                                onClick = {
+                                    app?.scrobbleManager?.flushPendingNow()
+                                    statusMessage = "Flushing queued offline scrobbles…"
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // item index 5: Visual & Screensaver
         item(key = "settings_visual") {
             SettingsCard(
                 title = "Visual Experience & TV Screensaver",
@@ -258,60 +514,160 @@ fun SettingsScreen(
             }
         }
 
+        // item index 6: Server, Libraries & Account
         item(key = "settings_server") {
             SettingsCard(
-                title = "Server & Account",
+                title = "Server, Libraries & Account",
                 subtitle = "${session.serverName ?: "Unknown"} • ${session.serverUrl ?: ""} (${if (session.isLocalConnection) "Direct LAN" else "Remote"}) • Library: ${session.musicSectionTitle ?: "—"} • Profile: ${session.activeUserName ?: "Primary"}",
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    AmpPillButton(
-                        label = "Switch Home User",
-                        icon = Icons.Rounded.People,
-                        accentColor = accentColor,
-                        onClick = onOpenProfileSwitch,
-                    )
-                    AmpPillButton(
-                        label = "Reconnect Server",
-                        icon = Icons.Rounded.Refresh,
-                        accentColor = accentColor,
-                        onClick = {
-                            scope.launch {
-                                statusMessage = "Probing Plex server connections…"
-                                val servers = runCatching { repository.discoverServers() }.getOrDefault(emptyList())
-                                val match = servers.firstOrNull { it.resource.clientIdentifier == session.machineIdentifier }
-                                    ?: servers.firstOrNull()
-                                if (match != null) {
-                                    runCatching { repository.selectServer(match) }
-                                    statusMessage = "Reconnected to ${match.resource.name} (${if (match.bestConnection.local) "Direct LAN" else "Remote"})."
-                                } else {
-                                    statusMessage = "Could not reach Plex server right now."
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    item(key = "switch_lib") {
+                        AmpPillButton(
+                            label = "Switch Server / Library",
+                            icon = Icons.Rounded.LibraryMusic,
+                            selected = true,
+                            accentColor = accentColor,
+                            onClick = onOpenServerLibrarySwitcher,
+                        )
+                    }
+                    item(key = "switch_user") {
+                        AmpPillButton(
+                            label = "Switch Home User",
+                            icon = Icons.Rounded.People,
+                            accentColor = accentColor,
+                            onClick = onOpenProfileSwitch,
+                        )
+                    }
+                    item(key = "reconnect_srv") {
+                        AmpPillButton(
+                            label = "Reconnect Server",
+                            icon = Icons.Rounded.Refresh,
+                            accentColor = accentColor,
+                            onClick = {
+                                scope.launch {
+                                    statusMessage = "Probing Plex server connections…"
+                                    val servers = runCatching { repository.discoverServers() }.getOrDefault(emptyList())
+                                    val match = servers.firstOrNull { it.resource.clientIdentifier == session.machineIdentifier }
+                                        ?: servers.firstOrNull()
+                                    if (match != null) {
+                                        runCatching { repository.selectServer(match) }
+                                        statusMessage = "Reconnected to ${match.resource.name} (${if (match.bestConnection.local) "Direct LAN" else "Remote"})."
+                                    } else {
+                                        statusMessage = "Could not reach Plex server right now."
+                                    }
                                 }
-                            }
-                        },
+                            },
+                        )
+                    }
+                    item(key = "clear_cache") {
+                        AmpPillButton(
+                            label = "Clear Cache",
+                            icon = Icons.Rounded.CleaningServices,
+                            accentColor = accentColor,
+                            onClick = {
+                                scope.launch {
+                                    app?.paletteCache?.clear()
+                                    repository.clearCache()
+                                    statusMessage = "Local library and palette caches cleared."
+                                }
+                            },
+                        )
+                    }
+                    item(key = "sign_out") {
+                        AmpPillButton(
+                            label = "Sign Out",
+                            icon = Icons.AutoMirrored.Rounded.Logout,
+                            accentColor = accentColor,
+                            onClick = {
+                                scope.launch {
+                                    app?.paletteCache?.clear()
+                                    repository.signOut()
+                                    onSignedOut()
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+        }
+
+        // item index 7: GitHub Auto-Updater
+        item(key = "settings_updater") {
+            val updateSub = when (val st = updateState) {
+                UpdateUiState.Idle -> "Installed: v${BuildConfig.VERSION_NAME} • Repo: github.com/gregdeichler/PleksAmp"
+                UpdateUiState.Checking -> "Checking GitHub Releases…"
+                UpdateUiState.UpToDate -> "You are up to date (v${BuildConfig.VERSION_NAME})"
+                is UpdateUiState.UpdateAvailable -> "New release ${st.release.versionTag} (${st.release.assetName}) available!"
+                is UpdateUiState.Downloading -> "Downloading ${st.release.versionTag}: ${st.percent}%"
+                is UpdateUiState.NeedsInstallPermission -> "Grant 'Install unknown apps' permission for PleksAmp, then press Back to install ${st.release.versionTag}"
+                is UpdateUiState.ReadyToInstall -> "Downloaded ${st.release.versionTag} — ready to install"
+                is UpdateUiState.Error -> st.message
+            }
+            SettingsCard(title = "App Updates (GitHub Releases)", subtitle = updateSub) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    AmpPillButton(
+                        label = "Check for Updates",
+                        icon = Icons.Rounded.SystemUpdate,
+                        compact = true,
+                        selected = updateState is UpdateUiState.Idle || updateState is UpdateUiState.UpToDate,
+                        accentColor = accentColor,
+                        onClick = { app?.githubUpdateManager?.checkForUpdates(manual = true) },
                     )
                     AmpPillButton(
-                        label = "Clear Cache",
-                        icon = Icons.Rounded.CleaningServices,
+                        label = "Auto-Check: ${if (session.updateCheckOnLaunch) "ON" else "OFF"}",
+                        compact = true,
+                        selected = session.updateCheckOnLaunch,
                         accentColor = accentColor,
-                        onClick = {
-                            scope.launch {
-                                app?.paletteCache?.clear()
-                                repository.clearCache()
-                                statusMessage = "Local library and palette caches cleared."
-                            }
-                        },
+                        onClick = { scope.launch { repository.setUpdateCheckOnLaunch(!session.updateCheckOnLaunch) } },
                     )
-                    AmpPillButton(
-                        label = "Sign Out",
-                        icon = Icons.AutoMirrored.Rounded.Logout,
-                        accentColor = accentColor,
-                        onClick = {
-                            scope.launch {
-                                app?.paletteCache?.clear()
-                                repository.signOut()
-                                onSignedOut()
-                            }
-                        },
+                    when (val st = updateState) {
+                        is UpdateUiState.UpdateAvailable -> {
+                            AmpPillButton(
+                                label = "Download & Install ${st.release.versionTag}",
+                                icon = Icons.Rounded.SystemUpdate,
+                                compact = true,
+                                selected = true,
+                                accentColor = accentColor,
+                                onClick = { app?.githubUpdateManager?.downloadAndInstall(st.release) },
+                            )
+                        }
+                        is UpdateUiState.NeedsInstallPermission -> {
+                            AmpPillButton(
+                                label = "Allow Install Unknown Apps",
+                                compact = true,
+                                selected = true,
+                                accentColor = accentColor,
+                                onClick = {
+                                    val opened = app?.githubUpdateManager?.openInstallUnknownAppsSettings() ?: false
+                                    if (!opened) {
+                                        statusMessage = "Open TV Settings → Apps → Special app access → Install unknown apps → PleksAmp"
+                                    }
+                                },
+                            )
+                        }
+                        is UpdateUiState.ReadyToInstall -> {
+                            AmpPillButton(
+                                label = "Install ${st.release.versionTag}",
+                                icon = Icons.Rounded.SystemUpdate,
+                                compact = true,
+                                selected = true,
+                                accentColor = accentColor,
+                                onClick = { app?.githubUpdateManager?.triggerPendingInstall() },
+                            )
+                        }
+                        else -> Unit
+                    }
+                }
+                val dl = updateState as? UpdateUiState.Downloading
+                if (dl != null) {
+                    LinearProgressIndicator(
+                        progress = { (dl.percent / 100f).coerceIn(0f, 1f) },
+                        color = accentColor,
+                        trackColor = Color(0x33FFFFFF),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(99.dp)),
                     )
                 }
             }
@@ -355,6 +711,183 @@ fun SettingsScreen(
 
         item(key = "settings_bottom_pad") {
             Spacer(Modifier.height(72.dp))
+        }
+    }
+
+    if (showLbDialog && app != null) {
+        ListenBrainzSetupDialog(
+            currentToken = session.listenBrainzToken,
+            enabled = session.listenBrainzEnabled,
+            accentColor = accentColor,
+            onDismiss = { showLbDialog = false },
+            onDisconnect = {
+                scope.launch { repository.clearListenBrainzSession() }
+                showLbDialog = false
+            },
+            onConnectToken = { token ->
+                scope.launch {
+                    val res = app.scrobbleManager.connectListenBrainzToken(token)
+                    res.onSuccess { user ->
+                        statusMessage = "Connected ListenBrainz as $user"
+                        showLbDialog = false
+                    }.onFailure { err ->
+                        statusMessage = err.message ?: "Invalid ListenBrainz token"
+                    }
+                }
+            },
+        )
+    }
+
+    if (showLfmDialog && app != null) {
+        LastFmSetupDialog(
+            initialApiKey = session.lastFmApiKey,
+            initialApiSecret = session.lastFmApiSecret,
+            initialUsername = session.lastFmUsername,
+            connected = session.lastFmEnabled && session.lastFmSessionKey.isNotBlank(),
+            accentColor = accentColor,
+            onDismiss = { showLfmDialog = false },
+            onDisconnect = {
+                scope.launch { repository.clearLastFmSession() }
+                showLfmDialog = false
+            },
+            onConnectMobile = { key, secret, user, pass ->
+                scope.launch {
+                    val res = app.scrobbleManager.connectLastFmMobile(key, secret, user, pass)
+                    res.onSuccess { name ->
+                        statusMessage = "Connected Last.fm as $name"
+                        showLfmDialog = false
+                    }.onFailure { err ->
+                        statusMessage = err.message ?: "Last.fm auth failed"
+                    }
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun ListenBrainzSetupDialog(
+    currentToken: String,
+    enabled: Boolean,
+    accentColor: Color,
+    onDismiss: () -> Unit,
+    onDisconnect: () -> Unit,
+    onConnectToken: (String) -> Unit,
+) {
+    var token by remember(currentToken) { mutableStateOf(currentToken) }
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Box(
+            modifier = Modifier.fillMaxSize().background(Color(0xC8040508)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Surface(
+                modifier = Modifier.width(540.dp),
+                shape = RoundedCornerShape(22.dp),
+                color = AmpColors.SurfaceElevated,
+                border = BorderStroke(1.5.dp, accentColor),
+            ) {
+                Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("ListenBrainz Setup", style = MaterialTheme.typography.headlineMedium, color = AmpColors.TextPrimary)
+                    Text(
+                        "Paste your user token from listenbrainz.org/settings (or open Connect QR on your phone and use the Scrobble Setup tab).",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = AmpColors.TextSecondary,
+                    )
+                    OutlinedTextField(
+                        value = token,
+                        onValueChange = { token = it },
+                        singleLine = true,
+                        placeholder = { Text("ListenBrainz User Token", color = AmpColors.TextMuted) },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = accentColor,
+                            unfocusedBorderColor = AmpColors.Divider,
+                            focusedTextColor = AmpColors.TextPrimary,
+                            unfocusedTextColor = AmpColors.TextPrimary,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        AmpPillButton(label = "Save & Verify", selected = true, accentColor = accentColor, onClick = { onConnectToken(token) })
+                        if (enabled) {
+                            AmpPillButton(label = "Disconnect", accentColor = AmpColors.ErrorSoft, onClick = onDisconnect)
+                        }
+                        AmpPillButton(label = "Close", icon = Icons.Rounded.Close, accentColor = accentColor, onClick = onDismiss)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LastFmSetupDialog(
+    initialApiKey: String,
+    initialApiSecret: String,
+    initialUsername: String,
+    connected: Boolean,
+    accentColor: Color,
+    onDismiss: () -> Unit,
+    onDisconnect: () -> Unit,
+    onConnectMobile: (apiKey: String, apiSecret: String, username: String, password: String) -> Unit,
+) {
+    var apiKey by remember(initialApiKey) { mutableStateOf(initialApiKey) }
+    var apiSecret by remember(initialApiSecret) { mutableStateOf(initialApiSecret) }
+    var username by remember(initialUsername) { mutableStateOf(initialUsername) }
+    var password by remember { mutableStateOf("") }
+
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Box(
+            modifier = Modifier.fillMaxSize().background(Color(0xC8040508)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Surface(
+                modifier = Modifier.width(560.dp),
+                shape = RoundedCornerShape(22.dp),
+                color = AmpColors.SurfaceElevated,
+                border = BorderStroke(1.5.dp, accentColor),
+            ) {
+                Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Last.fm Scrobbling Setup", style = MaterialTheme.typography.headlineMedium, color = AmpColors.TextPrimary)
+                    Text(
+                        "Enter Last.fm API credentials (only your session key is stored; password is never saved). Tip: Use Phone Web Remote QR → Scrobble Setup to type on your phone.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = AmpColors.TextSecondary,
+                    )
+                    OutlinedTextField(
+                        value = apiKey, onValueChange = { apiKey = it }, singleLine = true,
+                        placeholder = { Text("Last.fm API Key", color = AmpColors.TextMuted) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = apiSecret, onValueChange = { apiSecret = it }, singleLine = true,
+                        placeholder = { Text("Last.fm API Secret", color = AmpColors.TextMuted) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = username, onValueChange = { username = it }, singleLine = true,
+                        placeholder = { Text("Username", color = AmpColors.TextMuted) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = password, onValueChange = { password = it }, singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        placeholder = { Text("Password", color = AmpColors.TextMuted) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        AmpPillButton(
+                            label = "Connect",
+                            selected = true,
+                            accentColor = accentColor,
+                            onClick = { onConnectMobile(apiKey, apiSecret, username, password) },
+                        )
+                        if (connected) {
+                            AmpPillButton(label = "Disconnect", accentColor = AmpColors.ErrorSoft, onClick = onDisconnect)
+                        }
+                        AmpPillButton(label = "Close", icon = Icons.Rounded.Close, accentColor = accentColor, onClick = onDismiss)
+                    }
+                }
+            }
         }
     }
 }

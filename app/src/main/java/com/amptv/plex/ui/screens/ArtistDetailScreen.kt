@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.QueuePlayNext
 import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -91,6 +92,7 @@ fun ArtistDetailScreen(
     onPlayTracks: (List<PlexMetadata>, Int, Boolean) -> Unit,
     onPlayNext: (List<PlexMetadata>, String?) -> Unit,
     onAddToQueue: (List<PlexMetadata>, String?) -> Unit,
+    onPlayVideoExtras: (videos: List<PlexMetadata>, startIndex: Int, artistName: String) -> Unit = { _, _, _ -> },
 ) {
     val scope = rememberCoroutineScope()
     val sectionId = session.musicSectionId ?: return
@@ -413,6 +415,95 @@ fun ArtistDetailScreen(
                             onPlayNext = { onPlayNext(listOf(track), null) },
                             onAddToQueue = { onAddToQueue(listOf(track), null) },
                         )
+                    }
+                }
+            }
+
+            if (data.musicVideos.isNotEmpty()) {
+                item(key = "artist_videos_section") {
+                    Column {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 28.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.VideoLibrary,
+                                contentDescription = null,
+                                tint = accent,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Text(
+                                text = "Music Videos & Concerts (${data.musicVideos.size})",
+                                style = MaterialTheme.typography.headlineMedium,
+                                color = AmpColors.TextPrimary,
+                            )
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 28.dp),
+                            horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        ) {
+                            itemsIndexed(
+                                items = data.musicVideos,
+                                key = { idx, vid -> "vid_${idx}_${vid.resolvedRatingKey}" },
+                            ) { idx, video ->
+                                var focused by remember { mutableStateOf(false) }
+                                Surface(
+                                    modifier = Modifier
+                                        .width(240.dp)
+                                        .onFocusChanged { focused = it.isFocused }
+                                        .clickable {
+                                            onPlayVideoExtras(data.musicVideos, idx, artist?.title ?: "Artist")
+                                        },
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = if (focused) AmpColors.SurfaceElevated else AmpColors.Surface,
+                                    border = BorderStroke(
+                                        if (focused) 2.dp else 1.dp,
+                                        if (focused) accent else AmpColors.Divider,
+                                    ),
+                                ) {
+                                    Column {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(135.dp),
+                                        ) {
+                                            AsyncImage(
+                                                model = repository.buildThumbUrl(video.bestThumb ?: video.art, 320),
+                                                contentDescription = video.title,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp)),
+                                            )
+                                            Surface(
+                                                modifier = Modifier
+                                                    .align(Alignment.BottomEnd)
+                                                    .padding(8.dp),
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = Color(0xCC06070A),
+                                            ) {
+                                                Text(
+                                                    text = formatDurationMs(video.duration ?: 0L),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = Color.White,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            text = video.title,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = if (focused) accent else AmpColors.TextPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

@@ -142,6 +142,13 @@ data class PlexTag(
 )
 
 @Serializable
+data class PlexExtrasContainer(
+    val size: Int = 0,
+    @SerialName("Metadata")
+    val metadata: List<PlexMetadata> = emptyList(),
+)
+
+@Serializable
 data class PlexRelatedContainer(
     @SerialName("Hub")
     val hubs: List<PlexHub> = emptyList(),
@@ -175,12 +182,21 @@ data class PlexMetadata(
     val userRating: Float? = null,
     val viewCount: Int? = null,
     val addedAt: Long? = null,
+    val playlistItemID: Long? = null,
+    val viewOffset: Long? = null,
+    val viewedAt: Long? = null,
+    val accountID: Int? = null,
+    val librarySectionID: String? = null,
+    val distance: Float? = null,
+    val extraType: Int? = null,
     @SerialName("Genre")
     val genres: List<PlexTag> = emptyList(),
     @SerialName("Style")
     val styles: List<PlexTag> = emptyList(),
     @SerialName("Related")
     val related: PlexRelatedContainer? = null,
+    @SerialName("Extras")
+    val extras: PlexExtrasContainer? = null,
     @SerialName("Media")
     val media: List<PlexMedia> = emptyList(),
 ) {
@@ -200,7 +216,10 @@ data class PlexMetadata(
         get() = ((userRating ?: 0f) / 2f).toInt().coerceIn(0, 5)
 
     val isPlayableTrack: Boolean
-        get() = type == "track" || primaryPart != null
+        get() = (type == "track" || primaryPart != null) && !isPlayableVideo
+
+    val isPlayableVideo: Boolean
+        get() = type == "clip" || type == "movie" || media.firstOrNull()?.videoCodec != null
 
     val isFolderLike: Boolean
         get() = !isPlayableTrack && (
@@ -265,6 +284,10 @@ data class PlexMedia(
     val audioChannels: Int? = null,
     val audioCodec: String? = null,
     val container: String? = null,
+    val videoResolution: String? = null,
+    val videoCodec: String? = null,
+    val width: Int? = null,
+    val height: Int? = null,
     @SerialName("Part")
     val parts: List<PlexPart> = emptyList(),
 )

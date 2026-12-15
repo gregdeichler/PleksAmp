@@ -81,6 +81,7 @@ fun AlbumDetailScreen(
     onPlayTracks: (List<PlexMetadata>, Int, Boolean) -> Unit,
     onPlayNext: (List<PlexMetadata>, String?) -> Unit,
     onAddToQueue: (List<PlexMetadata>, String?) -> Unit,
+    onOpenTag: (tagType: String, tagKey: String, title: String) -> Unit = { _, _, _ -> },
 ) {
     var album by remember { mutableStateOf<PlexMetadata?>(null) }
     var tracks by remember { mutableStateOf<List<PlexMetadata>>(emptyList()) }
@@ -305,6 +306,29 @@ fun AlbumDetailScreen(
                 }
 
                 Spacer(Modifier.height(10.dp))
+                val labelName = album?.studio?.takeIf { it.isNotBlank() }
+                val primaryGenre = album?.genres?.firstOrNull()?.tag?.takeIf { it.isNotBlank() }
+                if (labelName != null || primaryGenre != null) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (primaryGenre != null) {
+                            AmpPillButton(
+                                label = primaryGenre,
+                                compact = true,
+                                accentColor = accent,
+                                onClick = { onOpenTag("genre", primaryGenre, primaryGenre) },
+                            )
+                        }
+                        if (labelName != null) {
+                            AmpPillButton(
+                                label = labelName,
+                                compact = true,
+                                accentColor = accent,
+                                onClick = { onOpenTag("label", labelName, labelName) },
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     AmpPillButton(
                         label = "Play",

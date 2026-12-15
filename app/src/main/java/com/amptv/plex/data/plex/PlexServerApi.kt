@@ -1,6 +1,8 @@
 package com.amptv.plex.data.plex
 
 import okhttp3.ResponseBody
+import retrofit2.Response
+import retrofit2.http.DELETE
 import retrofit2.http.GET
 import retrofit2.http.Header
 import retrofit2.http.POST
@@ -74,6 +76,7 @@ interface PlexServerApi {
     suspend fun getSectionTags(
         @Path("sectionId") sectionId: String,
         @Path("tagType") tagType: String,
+        @Query("type") type: Int? = null,
     ): PlexResponseWrapper
 
     @GET("library/sections/{sectionId}/all")
@@ -155,6 +158,75 @@ interface PlexServerApi {
         @Path("ratingKey") ratingKey: String,
         @Query("includeRelated") includeRelated: Int = 0,
         @Query("includeReviews") includeReviews: Int = 1,
+        @Query("includeExtras") includeExtras: Int = 1,
+    ): PlexResponseWrapper
+
+    @GET("library/metadata/{ratingKey}")
+    suspend fun getMetadataWithExtras(
+        @Path("ratingKey") ratingKey: String,
+        @Query("includeRelated") includeRelated: Int = 1,
+        @Query("includeExtras") includeExtras: Int = 1,
+        @Query("includeReviews") includeReviews: Int = 1,
+    ): PlexResponseWrapper
+
+    @GET("library/metadata/{ratingKey}/extras")
+    suspend fun getExtras(
+        @Path("ratingKey") ratingKey: String,
+    ): PlexResponseWrapper
+
+    @GET("library/sections/{sectionId}/computePath")
+    suspend fun computeSonicPath(
+        @Path("sectionId") sectionId: String,
+        @Query("startID") startId: String,
+        @Query("endID") endId: String,
+        @Query("type") type: Int = 10,
+        @Query("maxResults") maxResults: Int = 8,
+    ): PlexResponseWrapper
+
+    @GET("library/sections/{sectionId}/all")
+    suspend fun getMultiArtistTracks(
+        @Path("sectionId") sectionId: String,
+        @Query("type") type: Int = 10,
+        @Query("artist.id") artistIdsCsv: String,
+        @Query("sort") sort: String = "random",
+        @Query("X-Plex-Container-Size") size: Int = 80,
+    ): PlexResponseWrapper
+
+    @GET("status/sessions/history/all")
+    suspend fun getPlaybackHistory(
+        @Query("sort") sort: String = "viewedAt:desc",
+        @Query("librarySectionID") sectionId: String? = null,
+        @Query("accountID") accountId: Int? = null,
+        @Query("viewedAt>") viewedAfterEpochSec: Long? = null,
+        @Header("X-Plex-Container-Start") startHeader: Int = 0,
+        @Header("X-Plex-Container-Size") sizeHeader: Int = 500,
+        @Query("X-Plex-Container-Start") start: Int = 0,
+        @Query("X-Plex-Container-Size") size: Int = 500,
+    ): PlexResponseWrapper
+
+    @GET("library/sections/{sectionId}/all")
+    suspend fun getMostPlayedItems(
+        @Path("sectionId") sectionId: String,
+        @Query("type") type: Int,
+        @Query("sort") sort: String = "viewCount:desc",
+        @Query("viewCount>>") minViewCount: Int = 0,
+        @Query("X-Plex-Container-Size") size: Int = 25,
+    ): PlexResponseWrapper
+
+    @GET("library/sections/{sectionId}/all")
+    suspend fun getLibraryItemsByFilter(
+        @Path("sectionId") sectionId: String,
+        @Query("type") type: Int = 9,
+        @Query("sort") sort: String = "year:desc",
+        @Query("genre") genreKey: String? = null,
+        @Query("studio") studioKey: String? = null,
+        @Query("collection") collectionKey: String? = null,
+        @Header("X-Plex-Container-Start") startHeader: Int = 0,
+        @Header("X-Plex-Container-Size") sizeHeader: Int = 60,
+        @Query("X-Plex-Container-Start") start: Int = 0,
+        @Query("X-Plex-Container-Size") size: Int = 60,
+        @Query("excludeElements") excludeElements: String = DEFAULT_BROWSE_EXCLUDE_ELEMENTS,
+        @Query("excludeFields") excludeFields: String = DEFAULT_BROWSE_EXCLUDE_FIELDS,
     ): PlexResponseWrapper
 
     @GET("library/sections/{sectionId}/all")
@@ -233,6 +305,31 @@ interface PlexServerApi {
         @Path("ratingKey") playlistRatingKey: String,
         @Query("uri") uri: String,
     ): PlexResponseWrapper
+
+    @PUT("playlists/{ratingKey}")
+    suspend fun renamePlaylist(
+        @Path("ratingKey") playlistRatingKey: String,
+        @Query("title") newTitle: String,
+        @Query("summary") summary: String? = null,
+    ): Response<ResponseBody>
+
+    @DELETE("playlists/{ratingKey}")
+    suspend fun deletePlaylist(
+        @Path("ratingKey") playlistRatingKey: String,
+    ): Response<ResponseBody>
+
+    @DELETE("playlists/{ratingKey}/items/{playlistItemId}")
+    suspend fun removePlaylistItem(
+        @Path("ratingKey") playlistRatingKey: String,
+        @Path("playlistItemId") playlistItemId: Long,
+    ): Response<ResponseBody>
+
+    @PUT("playlists/{ratingKey}/items/{playlistItemId}/move")
+    suspend fun movePlaylistItem(
+        @Path("ratingKey") playlistRatingKey: String,
+        @Path("playlistItemId") playlistItemId: Long,
+        @Query("after") afterPlaylistItemId: Long? = null,
+    ): Response<ResponseBody>
 
     @GET
     suspend fun getRawContainer(@Url relativeOrFullUrl: String): PlexResponseWrapper
