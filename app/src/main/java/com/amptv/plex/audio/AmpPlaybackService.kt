@@ -85,11 +85,11 @@ class AmpPlaybackService : MediaSessionService() {
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
                 30_000,
-                120_000,
+                60_000,
                 1_500,
                 3_000,
             )
-            .setTargetBufferBytes(32 * 1024 * 1024)
+            .setTargetBufferBytes(24 * 1024 * 1024)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
 

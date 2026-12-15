@@ -157,6 +157,31 @@ private enum class TrackStage {
     TRANSCODE_FLAC,
 }
 
+sealed interface ReconnectDecision {
+    data object PauseAndWaitForResume : ReconnectDecision
+    data class RetryAfter(val backoffMs: Long, val attempt: Int, val maxAttempts: Int) : ReconnectDecision
+    data object PauseAfterExhausted : ReconnectDecision
+}
+
+object StreamReconnectPolicy {
+    const val MAX_IO_RETRIES = 2
+    const val STABLE_PLAYBACK_RESET_MS = 5_000L
+
+    fun decide(wasPlayWhenReady: Boolean, attemptsAlreadyMade: Int): ReconnectDecision {
+        if (!wasPlayWhenReady) return ReconnectDecision.PauseAndWaitForResume
+        if (attemptsAlreadyMade < MAX_IO_RETRIES) {
+            val attempt = attemptsAlreadyMade + 1
+            val backoff = if (attempt == 1) 1_000L else 2_500L
+            return ReconnectDecision.RetryAfter(
+                backoffMs = backoff,
+                attempt = attempt,
+                maxAttempts = MAX_IO_RETRIES,
+            )
+        }
+        return ReconnectDecision.PauseAfterExhausted
+    }
+}
+
 data class PlaybackUiState(
     val currentTrack: PlexMetadata? = null,
     val nextTrack: PlexMetadata? = null,
@@ -189,6 +214,7 @@ class PlaybackController(
     private val context: Context,
     private val repository: PlexRepository,
     private val paletteCache: PaletteCache,
+    private val onEvictStreamPool: () -> Unit = {},
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var controller: MediaController? = null
@@ -203,6 +229,7 @@ class PlaybackController(
     private var queuePersistJob: Job? = null
     private var sessionObserverJob: Job? = null
     private var telemetryObserverJob: Job? = null
+    private var reconnectJob: Job? = null
 
     private val queueUidGen = AtomicLong(1L)
     private var currentEntries: MutableList<QueueEntry> = mutableListOf()
@@ -212,7 +239,12 @@ class PlaybackController(
     private var lastTimelineReportMs: Long = 0L
     private var lastDjHandledTrackKey: String? = null
     private var consecutiveErrors: Int = 0
-    private var retriedIoTrackKey: String? = null
+    private var ioRetryTrackKey: String? = null
+    private var ioRetryAttempts: Int = 0
+    private var stablePlayMsSinceRetry: Long = 0L
+    private var pendingResumeAfterIdleError: Boolean = false
+    private var pendingResumeIndex: Int = 0
+    private var pendingResumePosMs: Long = 0L
     private var activePlaybackSessionId: String = UUID.randomUUID().toString()
     private var scrobbledTrackKey: String? = null
 
@@ -308,13 +340,44 @@ class PlaybackController(
     }
 
     fun connect() {
-        if (controller != null || connecting) return
+        val existing = controller
+        if (existing != null) {
+            if (existing.isConnected) return
+            controller = null
+            controllerDeferred = CompletableDeferred()
+        }
+        if (connecting) return
         connecting = true
         scope.launch {
             runCatching {
                 val token = SessionToken(context, ComponentName(context, AmpPlaybackService::class.java))
-                val mediaController = MediaController.Builder(context, token).buildAsync().await()
+                val mediaController = MediaController.Builder(context, token)
+                    .setListener(object : MediaController.Listener {
+                        override fun onDisconnected(controller: MediaController) {
+                            scope.launch {
+                                reconnectJob?.cancel()
+                                if (currentEntries.isNotEmpty()) {
+                                    pendingResumeIndex = controller.currentMediaItemIndex
+                                        .takeIf { it in currentEntries.indices }
+                                        ?: _state.value.currentIndex.coerceIn(0, currentEntries.lastIndex)
+                                    pendingResumePosMs = controller.currentPosition
+                                        .coerceAtLeast(_progress.value.positionMs)
+                                    pendingResumeAfterIdleError = true
+                                }
+                                if (this@PlaybackController.controller === controller) {
+                                    this@PlaybackController.controller = null
+                                }
+                                connecting = false
+                                controllerDeferred = CompletableDeferred()
+                                _state.update { it.copy(isPlaying = false, isBuffering = false) }
+                                syncFromPlayer()
+                            }
+                        }
+                    })
+                    .buildAsync()
+                    .await()
                 controller = mediaController
+                connecting = false
                 mediaController.addListener(playerListener)
                 if (!controllerDeferred.isCompleted) {
                     controllerDeferred.complete(mediaController)
@@ -330,8 +393,15 @@ class PlaybackController(
         }
     }
 
+    fun ensureConnected() {
+        val ctrl = controller
+        if (ctrl == null || !ctrl.isConnected) {
+            connect()
+        }
+    }
+
     private suspend fun awaitController(): MediaController? {
-        controller?.let { return it }
+        controller?.takeIf { it.isConnected }?.let { return it }
         connect()
         return withTimeoutOrNull(4_000L) { controllerDeferred.await() }
     }
@@ -339,7 +409,7 @@ class PlaybackController(
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             if (isPlaying) {
-                consecutiveErrors = 0
+                pendingResumeAfterIdleError = false
                 lastTickerWallMs = System.currentTimeMillis()
                 _state.update { it.copy(playbackError = null) }
             } else {
@@ -353,9 +423,7 @@ class PlaybackController(
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
-            if (playbackState == Player.STATE_READY) {
-                consecutiveErrors = 0
-                retriedIoTrackKey = null
+            if (playbackState == Player.STATE_READY && controller?.isPlaying == true) {
                 _state.update { it.copy(playbackError = null) }
             }
             syncFromPlayer()
@@ -392,12 +460,18 @@ class PlaybackController(
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            reconnectJob?.cancel()
             AudioSpectrumBus.reset()
             val ctrl = controller ?: return
             val curIdx = ctrl.currentMediaItemIndex
             val activeTrack = currentEntries.getOrNull(curIdx)?.track
             val activeKey = activeTrack?.resolvedRatingKey
-            Log.e("PleksAmp", "onPlayerError code=${error.errorCodeName} track=${activeTrack?.title}", error)
+            val wasPlayWhenReady = ctrl.playWhenReady
+            Log.e(
+                "PleksAmp",
+                "onPlayerError code=${error.errorCodeName} track=${activeTrack?.title} playWhenReady=$wasPlayWhenReady",
+                error,
+            )
 
             val isNetworkError = error.errorCode in setOf(
                 PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
@@ -407,19 +481,77 @@ class PlaybackController(
                 PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE,
             )
 
-            if (isNetworkError && activeKey != null && retriedIoTrackKey != activeKey) {
-                retriedIoTrackKey = activeKey
-                val resumePos = ctrl.currentPosition.coerceAtLeast(0L)
-                showToast("Reconnecting stream…")
-                scope.launch {
-                    delay(800L)
-                    if (controller === ctrl && ctrl.currentMediaItemIndex == curIdx) {
-                        ctrl.seekTo(curIdx, resumePos)
+            if (isNetworkError) {
+                if (activeKey != null && ioRetryTrackKey != activeKey) {
+                    ioRetryTrackKey = activeKey
+                    ioRetryAttempts = 0
+                    stablePlayMsSinceRetry = 0L
+                }
+
+                if (error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS &&
+                    wasPlayWhenReady &&
+                    activeTrack != null &&
+                    activeKey != null &&
+                    trackStages[activeKey] != TrackStage.TRANSCODE_FLAC
+                ) {
+                    val fallbackItem = buildMediaItem(activeTrack, cachedLoudnessEnabled, forceTranscode = true)
+                    if (fallbackItem != null) {
+                        trackStages[activeKey] = TrackStage.TRANSCODE_FLAC
+                        showToast("Transcoding lossless FLAC…")
+                        ctrl.replaceMediaItem(curIdx, fallbackItem)
+                        ctrl.seekTo(curIdx, 0L)
                         ctrl.prepare()
                         ctrl.play()
+                        syncFromPlayer()
+                        return
                     }
                 }
-                return
+
+                when (val decision = StreamReconnectPolicy.decide(wasPlayWhenReady, ioRetryAttempts)) {
+                    is ReconnectDecision.PauseAndWaitForResume -> {
+                        pendingResumeAfterIdleError = true
+                        pendingResumeIndex = curIdx.coerceAtLeast(0)
+                        pendingResumePosMs = ctrl.currentPosition.coerceAtLeast(0L)
+                        scope.launch(Dispatchers.IO) { runCatching { onEvictStreamPool() } }
+                        ctrl.pause()
+                        syncFromPlayer()
+                        return
+                    }
+                    is ReconnectDecision.RetryAfter -> {
+                        ioRetryAttempts = decision.attempt
+                        stablePlayMsSinceRetry = 0L
+                        val resumePos = ctrl.currentPosition.coerceAtLeast(0L)
+                        showToast(
+                            if (decision.attempt == 1) "Reconnecting stream…"
+                            else "Reconnecting stream (${decision.attempt}/${decision.maxAttempts})…"
+                        )
+                        reconnectJob = scope.launch {
+                            withContext(Dispatchers.IO) { runCatching { onEvictStreamPool() } }
+                            delay(decision.backoffMs)
+                            if (isActive &&
+                                controller === ctrl &&
+                                ctrl.isConnected &&
+                                ctrl.currentMediaItemIndex == curIdx &&
+                                ctrl.playWhenReady
+                            ) {
+                                ctrl.seekTo(curIdx, resumePos)
+                                ctrl.prepare()
+                                ctrl.play()
+                            }
+                        }
+                        return
+                    }
+                    is ReconnectDecision.PauseAfterExhausted -> {
+                        pendingResumeAfterIdleError = true
+                        pendingResumeIndex = curIdx.coerceAtLeast(0)
+                        pendingResumePosMs = ctrl.currentPosition.coerceAtLeast(0L)
+                        ctrl.pause()
+                        _state.update { it.copy(playbackError = "Connection lost — press Play to resume") }
+                        showToast("Stream paused — press Play to reconnect")
+                        syncFromPlayer()
+                        return
+                    }
+                }
             }
 
             if (activeTrack != null && activeKey != null && trackStages[activeKey] != TrackStage.TRANSCODE_FLAC) {
@@ -454,7 +586,13 @@ class PlaybackController(
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-            retriedIoTrackKey = null
+            if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED &&
+                mediaItem?.mediaId != ioRetryTrackKey
+            ) {
+                ioRetryTrackKey = null
+                ioRetryAttempts = 0
+                stablePlayMsSinceRetry = 0L
+            }
             scrobbledTrackKey = null
             activePlaybackSessionId = UUID.randomUUID().toString()
             // Auto-clear A-B Loop when moving to a new track
@@ -668,6 +806,7 @@ class PlaybackController(
         autoPlay: Boolean = true,
     ) {
         if (tracks.isEmpty()) return
+        reconnectJob?.cancel()
         backgroundQueueJob?.cancel()
         scope.launch {
             val ctrl = awaitController() ?: run {
@@ -676,13 +815,18 @@ class PlaybackController(
             }
             val loudnessEnabled = cachedLoudnessEnabled
             consecutiveErrors = 0
-            retriedIoTrackKey = null
+            ioRetryTrackKey = null
+            ioRetryAttempts = 0
+            stablePlayMsSinceRetry = 0L
+            pendingResumeAfterIdleError = false
+            pendingResumeIndex = 0
+            pendingResumePosMs = 0L
             scrobbledTrackKey = null
             lastBookmarkTrackKey = null
             skipNextAutoBookmarkRestore = positionMs > 0L
             activePlaybackSessionId = UUID.randomUUID().toString()
             trackStages.clear()
-            _state.update { it.copy(abLoopStartMs = null, abLoopEndMs = null, activeBookmarkMs = null) }
+            _state.update { it.copy(playbackError = null, abLoopStartMs = null, abLoopEndMs = null, activeBookmarkMs = null) }
 
             val orderedTracks = if (shuffle) tracks.shuffled() else tracks
             val initialIdx = if (shuffle) 0 else startIndex.coerceIn(0, orderedTracks.lastIndex)
@@ -1054,43 +1198,159 @@ class PlaybackController(
     }
 
     fun setPlayPause(play: Boolean) {
-        val ctrl = controller ?: return
-        if (play) {
-            if (_state.value.sleepTimerRemainingSec == null) ctrl.volume = 1f
-            ctrl.play()
-        } else {
-            ctrl.pause()
+        reconnectJob?.cancel()
+        if (!play) {
+            controller?.pause()
+            return
         }
+        val ctrl = controller
+        if (ctrl == null || !ctrl.isConnected) {
+            scope.launch {
+                val reconnected = awaitController() ?: run {
+                    showToast("Audio service starting — try again")
+                    return@launch
+                }
+                resumePlaybackOnController(reconnected)
+            }
+            return
+        }
+        resumePlaybackOnController(ctrl)
+    }
+
+    private fun resumePlaybackOnController(ctrl: MediaController) {
+        if (_state.value.sleepTimerRemainingSec == null) ctrl.volume = 1f
+        if (ctrl.mediaItemCount == 0) {
+            if (currentEntries.isNotEmpty()) {
+                val targetIdx = pendingResumeIndex.coerceIn(0, currentEntries.lastIndex)
+                val targetPos = pendingResumePosMs.coerceAtLeast(0L)
+                pendingResumeAfterIdleError = false
+                ioRetryAttempts = 0
+                ioRetryTrackKey = null
+                consecutiveErrors = 0
+                stablePlayMsSinceRetry = 0L
+                _state.update { it.copy(playbackError = null) }
+                val tracks = currentTracksView()
+                scope.launch {
+                    withContext(Dispatchers.IO) { runCatching { onEvictStreamPool() } }
+                    val pairs = hydrateTracksInParallel(tracks, cachedLoudnessEnabled)
+                    if (pairs.isNotEmpty() && controller === ctrl && ctrl.isConnected) {
+                        val resolvedIdx = targetIdx.coerceIn(0, pairs.lastIndex)
+                        ctrl.setMediaItems(pairs.map { it.second }, resolvedIdx, targetPos)
+                        ctrl.prepare()
+                        ctrl.play()
+                        syncFromPlayer()
+                    }
+                }
+            } else {
+                resumeSavedSession(autoPlay = true)
+            }
+            return
+        }
+
+        val needsRecover = pendingResumeAfterIdleError ||
+            ctrl.playbackState == Player.STATE_IDLE ||
+            ctrl.playerError != null
+        if (needsRecover) {
+            val idx = (if (pendingResumeAfterIdleError) pendingResumeIndex else ctrl.currentMediaItemIndex)
+                .coerceIn(0, (ctrl.mediaItemCount - 1).coerceAtLeast(0))
+            val pos = (if (pendingResumeAfterIdleError) pendingResumePosMs else ctrl.currentPosition)
+                .coerceAtLeast(0L)
+            pendingResumeAfterIdleError = false
+            ioRetryAttempts = 0
+            ioRetryTrackKey = null
+            consecutiveErrors = 0
+            stablePlayMsSinceRetry = 0L
+            _state.update { it.copy(playbackError = null) }
+            scope.launch {
+                withContext(Dispatchers.IO) { runCatching { onEvictStreamPool() } }
+                if (controller === ctrl && ctrl.isConnected) {
+                    ctrl.seekTo(idx, pos)
+                    ctrl.prepare()
+                    ctrl.play()
+                }
+            }
+            return
+        }
+
+        if (ctrl.playbackState == Player.STATE_ENDED) {
+            ctrl.seekTo(0L)
+            ctrl.prepare()
+        }
+        ctrl.play()
     }
 
     fun stopPlayback() {
+        reconnectJob?.cancel()
+        pendingResumeAfterIdleError = false
         val ctrl = controller ?: return
         ctrl.pause()
         ctrl.seekTo(0L)
     }
 
     fun togglePlayPause() {
-        val ctrl = controller ?: return
+        val ctrl = controller
+        if (ctrl == null || !ctrl.isConnected) {
+            setPlayPause(true)
+            return
+        }
         setPlayPause(!ctrl.isPlaying)
     }
 
     fun skipNext() {
+        reconnectJob?.cancel()
+        pendingResumeAfterIdleError = false
+        ioRetryAttempts = 0
+        stablePlayMsSinceRetry = 0L
+        _state.update { it.copy(playbackError = null) }
         val ctrl = controller ?: return
         if (_state.value.sleepTimerRemainingSec == null) ctrl.volume = 1f
+        val needsPrepare = ctrl.playbackState == Player.STATE_IDLE || ctrl.playerError != null
+        if (needsPrepare) {
+            scope.launch { withContext(Dispatchers.IO) { runCatching { onEvictStreamPool() } } }
+        }
         ctrl.seekToNext()
+        if (needsPrepare) {
+            ctrl.prepare()
+            ctrl.play()
+        }
     }
 
     fun skipPrevious() {
+        reconnectJob?.cancel()
+        pendingResumeAfterIdleError = false
+        ioRetryAttempts = 0
+        stablePlayMsSinceRetry = 0L
+        _state.update { it.copy(playbackError = null) }
         val ctrl = controller ?: return
         if (_state.value.sleepTimerRemainingSec == null) ctrl.volume = 1f
+        val needsPrepare = ctrl.playbackState == Player.STATE_IDLE || ctrl.playerError != null
+        if (needsPrepare) {
+            scope.launch { withContext(Dispatchers.IO) { runCatching { onEvictStreamPool() } } }
+        }
         if (ctrl.currentPosition > 4000L) ctrl.seekTo(0L) else ctrl.seekToPrevious()
+        if (needsPrepare) {
+            ctrl.prepare()
+            ctrl.play()
+        }
     }
 
     fun seekTo(positionMs: Long) {
+        reconnectJob?.cancel()
+        pendingResumeAfterIdleError = false
         val ctrl = controller ?: return
         if (_state.value.sleepTimerRemainingSec == null) ctrl.volume = 1f
         val target = positionMs.coerceIn(0L, ctrl.duration.coerceAtLeast(_state.value.durationMs).coerceAtLeast(0L))
+        val needsPrepare = ctrl.playbackState == Player.STATE_IDLE || ctrl.playerError != null
+        if (needsPrepare) {
+            ioRetryAttempts = 0
+            stablePlayMsSinceRetry = 0L
+            _state.update { it.copy(playbackError = null) }
+            scope.launch { withContext(Dispatchers.IO) { runCatching { onEvictStreamPool() } } }
+        }
         ctrl.seekTo(target)
+        if (needsPrepare) {
+            ctrl.prepare()
+        }
         syncFromPlayer()
         notifyStateChanged()
     }
@@ -1101,10 +1361,22 @@ class PlaybackController(
     }
 
     fun jumpToQueueIndex(index: Int) {
+        reconnectJob?.cancel()
+        pendingResumeAfterIdleError = false
+        ioRetryAttempts = 0
+        stablePlayMsSinceRetry = 0L
+        _state.update { it.copy(playbackError = null) }
         val ctrl = controller ?: return
         if (index in 0 until ctrl.mediaItemCount) {
             if (_state.value.sleepTimerRemainingSec == null) ctrl.volume = 1f
+            val needsPrepare = ctrl.playbackState == Player.STATE_IDLE || ctrl.playerError != null
+            if (needsPrepare) {
+                scope.launch { withContext(Dispatchers.IO) { runCatching { onEvictStreamPool() } } }
+            }
             ctrl.seekToDefaultPosition(index)
+            if (needsPrepare) {
+                ctrl.prepare()
+            }
             ctrl.play()
         }
     }
@@ -1272,6 +1544,15 @@ class PlaybackController(
                     val wallDelta = (nowWall - lastTickerWallMs).coerceIn(0L, 1_500L)
                     lastTickerWallMs = nowWall
                     accumulatedPlayMs += wallDelta
+                    if (ioRetryAttempts > 0 || consecutiveErrors > 0) {
+                        stablePlayMsSinceRetry += wallDelta
+                        if (stablePlayMsSinceRetry >= StreamReconnectPolicy.STABLE_PLAYBACK_RESET_MS) {
+                            ioRetryAttempts = 0
+                            ioRetryTrackKey = null
+                            consecutiveErrors = 0
+                            stablePlayMsSinceRetry = 0L
+                        }
+                    }
 
                     val pos = ctrl.currentPosition.coerceAtLeast(0L)
                     val dur = ctrl.duration.coerceAtLeast(0L)
@@ -1449,12 +1730,20 @@ class PlaybackController(
         savedDjMode: DjMode,
         autoPlay: Boolean,
     ) {
+        reconnectJob?.cancel()
         currentEntries = pairs.map { nextEntry(it.first) }.toMutableList()
         val startIdx = savedIndex.coerceIn(0, pairs.lastIndex)
         val resumePos = savedPositionMs.coerceAtLeast(0L)
         _savedSession.value = null
+        ioRetryTrackKey = null
+        ioRetryAttempts = 0
+        consecutiveErrors = 0
+        stablePlayMsSinceRetry = 0L
+        pendingResumeAfterIdleError = false
+        pendingResumeIndex = 0
+        pendingResumePosMs = 0L
         skipNextAutoBookmarkRestore = resumePos > 0L
-        _state.update { it.copy(djMode = savedDjMode) }
+        _state.update { it.copy(playbackError = null, djMode = savedDjMode) }
         ctrl.volume = 1f
         ctrl.shuffleModeEnabled = false
         ctrl.setMediaItems(pairs.map { it.second }, startIdx, resumePos)
@@ -1493,6 +1782,7 @@ class PlaybackController(
 
     fun release() {
         persistPlaybackCursorNow()
+        reconnectJob?.cancel()
         tickerJob?.cancel()
         backgroundQueueJob?.cancel()
         trackExtrasJob?.cancel()

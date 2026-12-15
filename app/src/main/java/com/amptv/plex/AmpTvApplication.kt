@@ -17,6 +17,7 @@ import com.amptv.plex.lan.LanServiceManager
 import com.amptv.plex.scrobble.ScrobbleManager
 import com.amptv.plex.ui.theme.PaletteCache
 import com.amptv.plex.update.GitHubUpdateManager
+import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import okio.Path.Companion.toOkioPath
@@ -91,6 +92,7 @@ class AmpTvApplication : Application() {
         }
         streamOkHttpClient = OkHttpClient.Builder()
             .dispatcher(streamDispatcher)
+            .connectionPool(ConnectionPool(4, 30, TimeUnit.SECONDS))
             .retryOnConnectionFailure(true)
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
@@ -131,7 +133,12 @@ class AmpTvApplication : Application() {
 
         authStore = AuthStore(this)
         repository = PlexRepository(authStore, database, apiOkHttpClient)
-        playbackController = PlaybackController(this, repository, paletteCache)
+        playbackController = PlaybackController(
+            this,
+            repository,
+            paletteCache,
+            onEvictStreamPool = { streamOkHttpClient.connectionPool.evictAll() },
+        )
 
         sonicAdventureEngine = SonicAdventureEngine(repository)
         artistMixBuilder = ArtistMixBuilder(repository)

@@ -6,6 +6,8 @@ import com.amptv.plex.audio.BookmarkPolicy
 import com.amptv.plex.audio.ExternalScrobblePolicy
 import com.amptv.plex.audio.PlaybackController
 import com.amptv.plex.audio.RampParser
+import com.amptv.plex.audio.ReconnectDecision
+import com.amptv.plex.audio.StreamReconnectPolicy
 import com.amptv.plex.audio.ReplayGainAudioProcessor
 import com.amptv.plex.data.local.CrossfadeOption
 import com.amptv.plex.data.local.EqPreset
@@ -40,6 +42,7 @@ import com.amptv.plex.update.SemVer
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -397,5 +400,57 @@ class CoreTests {
         assertEquals(qr.size * qr.size, qr.bits.size)
         // Top-left finder corner (0,0) must always be dark
         assertTrue(qr.bits[0])
+    }
+
+    @Test
+    fun streamReconnectPolicy_pausesWhenIdleAndBoundsRetriesWhenPlaying() {
+        assertEquals(
+            ReconnectDecision.PauseAndWaitForResume,
+            StreamReconnectPolicy.decide(wasPlayWhenReady = false, attemptsAlreadyMade = 0),
+        )
+        assertEquals(
+            ReconnectDecision.PauseAndWaitForResume,
+            StreamReconnectPolicy.decide(wasPlayWhenReady = false, attemptsAlreadyMade = 2),
+        )
+        assertEquals(
+            ReconnectDecision.RetryAfter(backoffMs = 1_000L, attempt = 1, maxAttempts = 2),
+            StreamReconnectPolicy.decide(wasPlayWhenReady = true, attemptsAlreadyMade = 0),
+        )
+        assertEquals(
+            ReconnectDecision.RetryAfter(backoffMs = 2_500L, attempt = 2, maxAttempts = 2),
+            StreamReconnectPolicy.decide(wasPlayWhenReady = true, attemptsAlreadyMade = 1),
+        )
+        assertEquals(
+            ReconnectDecision.PauseAfterExhausted,
+            StreamReconnectPolicy.decide(wasPlayWhenReady = true, attemptsAlreadyMade = 2),
+        )
+    }
+
+    @Test
+    fun gitHubUpdater_parsesLiveReleaseWithNullBodyAndName() {
+        val raw = """
+            {
+              "tag_name": "v3.2.1",
+              "name": null,
+              "body": null,
+              "draft": false,
+              "prerelease": false,
+              "html_url": "https://github.com/gregdeichler/PleksAmp/releases/tag/v3.2.1",
+              "assets": [
+                {
+                  "name": "app-debug.apk",
+                  "size": 29819308,
+                  "browser_download_url": "https://github.com/gregdeichler/PleksAmp/releases/download/v3.2.1/app-debug.apk"
+                }
+              ]
+            }
+        """.trimIndent()
+        val parsed = GitHubUpdateManager.parseReleaseJson(raw)
+        assertNotNull(parsed)
+        assertEquals("v3.2.1", parsed!!.versionTag)
+        assertEquals("v3.2.1", parsed.title)
+        assertEquals("", parsed.releaseNotes)
+        assertEquals("app-debug.apk", parsed.assetName)
+        assertEquals(SemVer(3, 2, 1), parsed.version)
     }
 }

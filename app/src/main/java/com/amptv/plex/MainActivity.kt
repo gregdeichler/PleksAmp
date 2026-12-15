@@ -159,6 +159,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        playbackController.ensureConnected()
         (application as? AmpTvApplication)?.githubUpdateManager?.onHostResumed()
     }
 

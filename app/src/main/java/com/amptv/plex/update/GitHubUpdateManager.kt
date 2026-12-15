@@ -38,12 +38,12 @@ data class GitHubReleaseAsset(
 data class GitHubReleaseDto(
     @SerialName("tag_name")
     val tagName: String = "",
-    val name: String = "",
-    val body: String = "",
+    val name: String? = null,
+    val body: String? = null,
     val prerelease: Boolean = false,
     val draft: Boolean = false,
     @SerialName("html_url")
-    val htmlUrl: String = "",
+    val htmlUrl: String? = null,
     val assets: List<GitHubReleaseAsset> = emptyList(),
 )
 
@@ -75,10 +75,6 @@ class GitHubUpdateManager(
     private val httpClient: OkHttpClient,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val json = Json {
-        ignoreUnknownKeys = true
-        isLenient = true
-    }
 
     private val _state = MutableStateFlow<UpdateUiState>(UpdateUiState.Idle)
     val state: StateFlow<UpdateUiState> = _state.asStateFlow()
@@ -219,23 +215,13 @@ class GitHubUpdateManager(
                 .build()
             httpClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) {
+                    if (resp.code == 403 || resp.code == 429) {
+                        error("GitHub API rate limit reached — try again later (HTTP ${resp.code})")
+                    }
                     error("GitHub returned HTTP ${resp.code}")
                 }
                 val bodyStr = resp.body?.string().orEmpty()
-                val dto = json.decodeFromString<GitHubReleaseDto>(bodyStr)
-                if (dto.draft) return@runCatching null
-                val parsed = SemVer.parseOrNull(dto.tagName) ?: return@runCatching null
-                val apkAsset = selectApkAsset(dto.assets) ?: return@runCatching null
-                AvailableRelease(
-                    versionTag = dto.tagName,
-                    version = parsed,
-                    title = dto.name.ifBlank { dto.tagName },
-                    releaseNotes = dto.body,
-                    assetName = apkAsset.name,
-                    downloadUrl = apkAsset.downloadUrl,
-                    assetSizeBytes = apkAsset.size,
-                    htmlUrl = dto.htmlUrl,
-                )
+                parseReleaseJson(bodyStr)
             }
         }
     }
@@ -299,6 +285,31 @@ class GitHubUpdateManager(
     companion object {
         const val LATEST_RELEASE_URL = "https://api.github.com/repos/gregdeichler/PleksAmp/releases/latest"
         private const val AUTO_CHECK_INTERVAL_MS = 12L * 3600L * 1000L
+
+        private val releaseJson = Json {
+            ignoreUnknownKeys = true
+            isLenient = true
+            coerceInputValues = true
+        }
+
+        fun parseReleaseJson(rawJson: String): AvailableRelease? {
+            if (rawJson.isBlank()) return null
+            val dto = releaseJson.decodeFromString<GitHubReleaseDto>(rawJson)
+            if (dto.draft) return null
+            val parsed = SemVer.parseOrNull(dto.tagName) ?: return null
+            val apkAsset = selectApkAsset(dto.assets) ?: return null
+            val cleanTitle = dto.name.orEmpty().ifBlank { dto.tagName }
+            return AvailableRelease(
+                versionTag = dto.tagName,
+                version = parsed,
+                title = cleanTitle,
+                releaseNotes = dto.body.orEmpty(),
+                assetName = apkAsset.name,
+                downloadUrl = apkAsset.downloadUrl,
+                assetSizeBytes = apkAsset.size,
+                htmlUrl = dto.htmlUrl.orEmpty(),
+            )
+        }
 
         fun selectApkAsset(assets: List<GitHubReleaseAsset>): GitHubReleaseAsset? {
             val apks = assets.filter { it.name.endsWith(".apk", ignoreCase = true) && it.downloadUrl.isNotBlank() }
