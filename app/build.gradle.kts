@@ -22,6 +22,18 @@ android {
         }
     }
 
+    signingConfigs {
+        getByName("debug") {
+            val customKeystore = System.getenv("PLEKSAMP_DEBUG_KEYSTORE")
+                ?.takeIf { it.isNotBlank() }
+                ?.let { file(it) }
+                ?: file("${System.getProperty("user.home")}/.android/debug.keystore")
+            if (customKeystore.exists()) {
+                storeFile = customKeystore
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true

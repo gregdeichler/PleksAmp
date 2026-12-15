@@ -17,19 +17,17 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Cache persistent debug keystore (enables in-place adb updates)
-        uses: actions/cache@v4
-        with:
-          path: ~/.android/debug.keystore
-          key: amptv-debug-keystore-v1
-
       - name: Restore local debug keystore from secret
         env:
           DEBUG_KEYSTORE_B64: ${{ secrets.DEBUG_KEYSTORE_B64 }}
+          DEBUG_KEYSTORE_PATH: ${{ runner.temp }}/debug.keystore
         run: |
           if [ -n "$DEBUG_KEYSTORE_B64" ]; then
-            mkdir -p ~/.android
-            printf '%s' "$DEBUG_KEYSTORE_B64" | base64 -d > ~/.android/debug.keystore
+            printf '%s' "$DEBUG_KEYSTORE_B64" | base64 -d > "$DEBUG_KEYSTORE_PATH"
+            echo "Restored debug keystore to $DEBUG_KEYSTORE_PATH ($(wc -c < "$DEBUG_KEYSTORE_PATH") bytes)"
+          elif [[ "${GITHUB_REF:-}" == refs/tags/v* ]]; then
+            echo "ERROR: DEBUG_KEYSTORE_B64 secret is missing for release tag $GITHUB_REF" >&2
+            exit 1
           fi
 
       - name: Set up JDK 17
@@ -44,7 +42,61 @@ jobs:
           gradle-version: '8.10.2'
 
       - name: Run unit tests & build Debug APK (ready to sideload)
+        env:
+          PLEKSAMP_DEBUG_KEYSTORE: ${{ runner.temp }}/debug.keystore
         run: gradle :app:testDebugUnitTest :app:assembleDebug --no-daemon
+
+      - name: Verify APK signing certificate
+        env:
+          PLEKSAMP_DEBUG_KEYSTORE: ${{ runner.temp }}/debug.keystore
+        run: |
+          if [ ! -f "$PLEKSAMP_DEBUG_KEYSTORE" ]; then
+            echo "Skipping cert match check (no DEBUG_KEYSTORE_B64 configured)"
+            exit 0
+          fi
+          python3 - <<'PY'
+          import os, re, struct, hashlib, subprocess
+
+          ks = os.environ["PLEKSAMP_DEBUG_KEYSTORE"]
+          kt_out = subprocess.check_output(
+              ["keytool", "-list", "-v", "-keystore", ks, "-storepass", "android", "-alias", "androiddebugkey"],
+              text=True,
+          )
+          m = re.search(r"SHA256:\s*([0-9A-F:]+)", kt_out)
+          assert m, f"Could not parse SHA256 from keytool output:\n{kt_out}"
+          expected = m.group(1)
+
+          with open("app/build/outputs/apk/debug/app-debug.apk", "rb") as f:
+              b = f.read()
+          eocd = b.rfind(b"PK\x05\x06")
+          cd_offset = struct.unpack_from("<I", b, eocd + 16)[0]
+          magic_pos = cd_offset - 16
+          assert b[magic_pos:cd_offset] == b"APK Sig Block 42", "Missing APK Sig Block 42"
+          size_footer = struct.unpack_from("<Q", b, magic_pos - 8)[0]
+          pos = cd_offset - size_footer - 8 + 8
+          actual = None
+          while pos < magic_pos - 8:
+              pair_len = struct.unpack_from("<Q", b, pos)[0]
+              pair_id = struct.unpack_from("<I", b, pos + 8)[0]
+              if pair_id == 0x7109871a:
+                  v2 = b[pos + 12 : pos + 8 + pair_len]
+                  p = 8
+                  signed_len = struct.unpack_from("<I", v2, p)[0]; p += 4
+                  sd = v2[p:p+signed_len]
+                  q = 4
+                  dlen = struct.unpack_from("<I", sd, q)[0]; q += 4 + dlen
+                  q += 4
+                  cert_len = struct.unpack_from("<I", sd, q)[0]; q += 4
+                  cert = sd[q:q+cert_len]
+                  digest = hashlib.sha256(cert).hexdigest().upper()
+                  actual = ":".join(digest[i:i+2] for i in range(0, len(digest), 2))
+                  break
+              pos += 8 + pair_len
+
+          print("Expected keystore SHA-256:", expected)
+          print("Actual APK v2 SHA-256:    ", actual)
+          assert actual == expected, f"Signing certificate mismatch! expected={expected}, actual={actual}"
+          PY
 
       - name: Upload sideloadable APK artifact
         uses: actions/upload-artifact@v4
