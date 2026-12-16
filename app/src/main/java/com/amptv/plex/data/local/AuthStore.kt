@@ -100,7 +100,7 @@ data class AmpSession(
     val sweetFadesEnabled: Boolean,
     val ambientModeEnabled: Boolean,
     val visualizerMode: VisualizerMode,
-    val pureDirectEnabled: Boolean = false,
+    val pureDirectEnabled: Boolean = true,
     val eqPreset: EqPreset = EqPreset.FLAT,
     val customEqBandsDb: List<Float> = List(10) { 0f },
     val savedQueueIndex: Int = 0,
@@ -110,7 +110,7 @@ data class AmpSession(
     val replayGainPreampDb: Float = 0f,
     val stereoBalance: Float = 0f,
     val monoDownmixEnabled: Boolean = false,
-    val crossfadeOption: CrossfadeOption = CrossfadeOption.AUTO_RAMP,
+    val crossfadeOption: CrossfadeOption = CrossfadeOption.OFF,
     val playbackSpeed: Float = 1.0f,
     // v3.2.0 LAN, Companion & Multi-Box Sync (OFF by default)
     val lanServerEnabled: Boolean = false,
@@ -201,7 +201,7 @@ class AuthStore(private val context: Context) {
             ?: List(10) { 0f }
         val savedDj = prefs[Keys.SAVED_DJ_MODE]?.let { runCatching { DjMode.valueOf(it) }.getOrNull() }
             ?: DjMode.OFF
-        val legacySweetFades = prefs[Keys.SWEET_FADES] ?: true
+        val legacySweetFades = prefs[Keys.SWEET_FADES] ?: false
         val crossfadeOpt = prefs[Keys.CROSSFADE_SECONDS]?.let { CrossfadeOption.fromSeconds(it) }
             ?: if (legacySweetFades) CrossfadeOption.AUTO_RAMP else CrossfadeOption.OFF
         AmpSession(
@@ -216,11 +216,11 @@ class AuthStore(private val context: Context) {
             musicSectionId = prefs[Keys.MUSIC_SECTION_ID],
             musicSectionTitle = prefs[Keys.MUSIC_SECTION_TITLE],
             isLocalConnection = prefs[Keys.IS_LOCAL] ?: false,
-            loudnessLevelingEnabled = prefs[Keys.LOUDNESS_LEVELING] ?: true,
+            loudnessLevelingEnabled = prefs[Keys.LOUDNESS_LEVELING] ?: false,
             sweetFadesEnabled = crossfadeOpt != CrossfadeOption.OFF,
             ambientModeEnabled = prefs[Keys.AMBIENT_MODE] ?: true,
             visualizerMode = viz,
-            pureDirectEnabled = prefs[Keys.PURE_DIRECT] ?: false,
+            pureDirectEnabled = prefs[Keys.PURE_DIRECT] ?: true,
             eqPreset = preset,
             customEqBandsDb = customBands,
             savedQueueIndex = prefs[Keys.SAVED_QUEUE_INDEX] ?: 0,

@@ -44,9 +44,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.KeyEventType
@@ -274,6 +276,8 @@ private fun AmpTvRoot(
     var showConnectModal by remember { mutableStateOf(false) }
     var triggerVoiceOnSearchEntry by remember { mutableStateOf(false) }
     val navRailFocusRequester = remember { FocusRequester() }
+    val tabContentFocusRequester = remember { FocusRequester() }
+    val detailContentFocusRequester = remember { FocusRequester() }
 
     LaunchedEffect(voiceTick) {
         if (voiceTick > 0) {
@@ -529,6 +533,7 @@ private fun AmpTvRoot(
             .background(AmpColors.Obsidian),
     ) {
         Row(modifier = Modifier.fillMaxSize()) {
+            val activeRoute = backStack.lastOrNull()
             AmpNavRail(
                 selectedTab = selectedTab,
                 hasActiveTrack = playbackState.currentTrack != null,
@@ -536,6 +541,7 @@ private fun AmpTvRoot(
                 showUpdateDot = updateReadyRelease != null,
                 accentColor = activeAccent,
                 navFocusRequester = navRailFocusRequester,
+                contentFocusRequester = if (activeRoute != null) detailContentFocusRequester else tabContentFocusRequester,
                 onSelectTab = { tab ->
                     backStack.clear()
                     pendingQuickAction = null
@@ -559,8 +565,11 @@ private fun AmpTvRoot(
                         modifier = Modifier
                             .fillMaxSize()
                             .graphicsLayer { alpha = if (route != null) 0f else 1f }
+                            .focusRequester(tabContentFocusRequester)
+                            .focusRestorer()
                             .focusProperties {
                                 enter = { if (route != null) FocusRequester.Cancel else FocusRequester.Default }
+                                exit = { dir -> if (dir == FocusDirection.Left) navRailFocusRequester else FocusRequester.Default }
                             }
                             .focusGroup(),
                     ) {
@@ -687,7 +696,13 @@ private fun AmpTvRoot(
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .background(AmpColors.Obsidian),
+                                .background(AmpColors.Obsidian)
+                                .focusRequester(detailContentFocusRequester)
+                                .focusRestorer()
+                                .focusProperties {
+                                    exit = { dir -> if (dir == FocusDirection.Left) navRailFocusRequester else FocusRequester.Default }
+                                }
+                                .focusGroup(),
                         ) {
                             key(route) {
                                 when (route) {
@@ -877,6 +892,7 @@ private fun AmpTvRoot(
                         onTogglePlayPause = { playbackController.togglePlayPause() },
                         onSkipPrevious = { playbackController.skipPrevious() },
                         onSkipNext = { playbackController.skipNext() },
+                        navRailFocusRequester = navRailFocusRequester,
                     )
                 }
             }

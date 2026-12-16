@@ -37,6 +37,9 @@ class ReplayGainAudioProcessor : BaseAudioProcessor() {
     var monoDownmix: Boolean = false
 
     @Volatile
+    var visualizerCaptureEnabled: Boolean = false
+
+    @Volatile
     private var preampDb: Float = 0f
 
     @Volatile
@@ -137,12 +140,22 @@ class ReplayGainAudioProcessor : BaseAudioProcessor() {
         )
     }
 
+    fun shouldBypassCompletely(): Boolean {
+        return pureDirectBypass || (
+            !enabled &&
+                abs(preampDb) <= 0.01f &&
+                abs(balance) <= 0.001f &&
+                !monoDownmix &&
+                !visualizerCaptureEnabled
+            )
+    }
+
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
         val supported = inputAudioFormat.encoding == C.ENCODING_PCM_16BIT ||
             inputAudioFormat.encoding == C.ENCODING_PCM_24BIT ||
             inputAudioFormat.encoding == C.ENCODING_PCM_32BIT ||
             inputAudioFormat.encoding == C.ENCODING_PCM_FLOAT
-        if (!supported) {
+        if (!supported || shouldBypassCompletely()) {
             return AudioProcessor.AudioFormat.NOT_SET
         }
         inputEncoding = inputAudioFormat.encoding
@@ -157,6 +170,16 @@ class ReplayGainAudioProcessor : BaseAudioProcessor() {
         val remaining = inputBuffer.remaining()
         if (remaining <= 0) return
 
+        if (pureDirectBypass) {
+            currentGain = 1.0f
+            currentLeftPan = 1.0f
+            currentRightPan = 1.0f
+            val outputBuffer = replaceOutputBuffer(remaining)
+            outputBuffer.put(inputBuffer)
+            outputBuffer.flip()
+            return
+        }
+
         val bytesPerSample = when (inputEncoding) {
             C.ENCODING_PCM_16BIT -> 2
             C.ENCODING_PCM_24BIT -> 3
@@ -164,20 +187,36 @@ class ReplayGainAudioProcessor : BaseAudioProcessor() {
             else -> return
         }
         val frameBytes = bytesPerSample * channelCount
-        val totalFrames = (remaining / frameBytes).coerceAtLeast(1)
+        val totalFrames = remaining / frameBytes
+        if (totalFrames <= 0) {
+            val outputBuffer = replaceOutputBuffer(remaining)
+            outputBuffer.put(inputBuffer)
+            outputBuffer.flip()
+            return
+        }
         val outputBuffer = replaceOutputBuffer(remaining)
 
-        val desiredGain = if (pureDirectBypass) 1.0f else computeTargetGain(enabled, trackGainDb, trackPeak, preampDb)
-        val desiredLeft = if (!pureDirectBypass) targetLeftPan else 1.0f
-        val desiredRight = if (!pureDirectBypass) targetRightPan else 1.0f
-        val doMono = monoDownmix && !pureDirectBypass && channelCount >= 2
+        val desiredGain = computeTargetGain(enabled, trackGainDb, trackPeak, preampDb)
+        val desiredLeft = targetLeftPan
+        val desiredRight = targetRightPan
+        val doMono = monoDownmix && channelCount >= 2
 
         val hasGainWork = abs(desiredGain - 1f) > EPS || abs(currentGain - 1f) > EPS
         val hasPanWork = channelCount >= 2 && (
             abs(desiredLeft - 1f) > EPS || abs(desiredRight - 1f) > EPS ||
                 abs(currentLeftPan - 1f) > EPS || abs(currentRightPan - 1f) > EPS
             )
-        val bitExact = pureDirectBypass || (!hasGainWork && !hasPanWork && !doMono)
+        val bitExact = !hasGainWork && !hasPanWork && !doMono
+        val captureViz = visualizerCaptureEnabled
+
+        if (bitExact && !captureViz) {
+            currentGain = 1.0f
+            currentLeftPan = 1.0f
+            currentRightPan = 1.0f
+            outputBuffer.put(inputBuffer)
+            outputBuffer.flip()
+            return
+        }
 
         val sampleStride = (totalFrames / fftSize).coerceAtLeast(1)
         var fftWriteIdx = 0
@@ -250,15 +289,17 @@ class ReplayGainAudioProcessor : BaseAudioProcessor() {
                     writeNormalizedSample(outputBuffer, outNorm)
                 }
 
-                val l = frameScratch[0]
-                val r = if (activeCh >= 2) frameScratch[1] else l
-                leftSumSq += l * l
-                rightSumSq += r * r
-                vuFrameCount++
-                if (fftWriteIdx < fftSize && frameIdx % sampleStride == 0) {
-                    fftRe[fftWriteIdx] = (0.5f * (l + r)) * hannWindow[fftWriteIdx]
-                    fftIm[fftWriteIdx] = 0f
-                    fftWriteIdx++
+                if (captureViz) {
+                    val l = frameScratch[0]
+                    val r = if (activeCh >= 2) frameScratch[1] else l
+                    leftSumSq += l * l
+                    rightSumSq += r * r
+                    vuFrameCount++
+                    if (fftWriteIdx < fftSize && frameIdx % sampleStride == 0) {
+                        fftRe[fftWriteIdx] = (0.5f * (l + r)) * hannWindow[fftWriteIdx]
+                        fftIm[fftWriteIdx] = 0f
+                        fftWriteIdx++
+                    }
                 }
             }
             while (inputBuffer.hasRemaining()) {
@@ -266,66 +307,68 @@ class ReplayGainAudioProcessor : BaseAudioProcessor() {
             }
         }
 
-        while (fftWriteIdx < fftSize) {
-            fftRe[fftWriteIdx] = 0f
-            fftIm[fftWriteIdx] = 0f
-            fftWriteIdx++
+        if (captureViz) {
+            while (fftWriteIdx < fftSize) {
+                fftRe[fftWriteIdx] = 0f
+                fftIm[fftWriteIdx] = 0f
+                fftWriteIdx++
+            }
+
+            runRadix2Fft(fftRe, fftIm)
+
+            val bandCount = AudioSpectrumBus.BAND_COUNT
+            var bassSum = 0f
+            for (b in 0 until bandCount) {
+                val startBin = binBounds[b].coerceIn(1, fftSize / 2 - 1)
+                val endBin = binBounds[b + 1].coerceIn(startBin + 1, fftSize / 2)
+                var magSum = 0f
+                var count = 0
+                for (k in startBin until endBin) {
+                    val re = fftRe[k]
+                    val im = fftIm[k]
+                    magSum += sqrt(re * re + im * im)
+                    count++
+                }
+                val avgMag = if (count > 0) magSum / count else 0f
+                val trebleBoost = 1f + (b.toFloat() / bandCount) * 1.45f
+                val target = (ln(1.0 + avgMag * 2.25 * trebleBoost) / ln(18.0)).toFloat().coerceIn(0f, 1f)
+
+                val prev = smoothBands[b]
+                val smoothed = if (target > prev) {
+                    prev * 0.40f + target * 0.60f
+                } else {
+                    prev * 0.78f + target * 0.22f
+                }
+                smoothBands[b] = smoothed
+                if (b < 5) bassSum += smoothed
+
+                val prevPeak = peakBands[b]
+                peakBands[b] = if (smoothed >= prevPeak) {
+                    smoothed
+                } else {
+                    (prevPeak - 0.018f).coerceAtLeast(smoothed)
+                }
+            }
+
+            val leftRms = if (vuFrameCount > 0) (sqrt(leftSumSq / vuFrameCount) * 2.6).toFloat().coerceIn(0f, 1f) else 0f
+            val rightRms = if (vuFrameCount > 0) (sqrt(rightSumSq / vuFrameCount) * 2.6).toFloat().coerceIn(0f, 1f) else 0f
+            smoothLeftVu = if (leftRms > smoothLeftVu) smoothLeftVu * 0.34f + leftRms * 0.66f else smoothLeftVu * 0.80f + leftRms * 0.20f
+            smoothRightVu = if (rightRms > smoothRightVu) smoothRightVu * 0.34f + rightRms * 0.66f else smoothRightVu * 0.80f + rightRms * 0.20f
+
+            leftPeakHold = if (smoothLeftVu >= leftPeakHold) smoothLeftVu else (leftPeakHold - 0.008f).coerceAtLeast(smoothLeftVu)
+            rightPeakHold = if (smoothRightVu >= rightPeakHold) smoothRightVu else (rightPeakHold - 0.008f).coerceAtLeast(smoothRightVu)
+
+            val (slotIdx, frame) = AudioSpectrumBus.beginWrite()
+            System.arraycopy(smoothBands, 0, frame.bands, 0, bandCount)
+            System.arraycopy(peakBands, 0, frame.peaks, 0, bandCount)
+            frame.leftVu = smoothLeftVu
+            frame.rightVu = smoothRightVu
+            frame.leftPeakHold = leftPeakHold
+            frame.rightPeakHold = rightPeakHold
+            frame.energy = (smoothLeftVu + smoothRightVu) * 0.5f
+            frame.bassEnergy = (bassSum / 5f).coerceIn(0f, 1f)
+            AudioSpectrumBus.commitWrite(slotIdx)
         }
-
-        runRadix2Fft(fftRe, fftIm)
-
-        val bandCount = AudioSpectrumBus.BAND_COUNT
-        var bassSum = 0f
-        for (b in 0 until bandCount) {
-            val startBin = binBounds[b].coerceIn(1, fftSize / 2 - 1)
-            val endBin = binBounds[b + 1].coerceIn(startBin + 1, fftSize / 2)
-            var magSum = 0f
-            var count = 0
-            for (k in startBin until endBin) {
-                val re = fftRe[k]
-                val im = fftIm[k]
-                magSum += sqrt(re * re + im * im)
-                count++
-            }
-            val avgMag = if (count > 0) magSum / count else 0f
-            val trebleBoost = 1f + (b.toFloat() / bandCount) * 1.45f
-            val target = (ln(1.0 + avgMag * 2.25 * trebleBoost) / ln(18.0)).toFloat().coerceIn(0f, 1f)
-
-            val prev = smoothBands[b]
-            val smoothed = if (target > prev) {
-                prev * 0.40f + target * 0.60f
-            } else {
-                prev * 0.78f + target * 0.22f
-            }
-            smoothBands[b] = smoothed
-            if (b < 5) bassSum += smoothed
-
-            val prevPeak = peakBands[b]
-            peakBands[b] = if (smoothed >= prevPeak) {
-                smoothed
-            } else {
-                (prevPeak - 0.018f).coerceAtLeast(smoothed)
-            }
-        }
-
-        val leftRms = if (vuFrameCount > 0) (sqrt(leftSumSq / vuFrameCount) * 2.6).toFloat().coerceIn(0f, 1f) else 0f
-        val rightRms = if (vuFrameCount > 0) (sqrt(rightSumSq / vuFrameCount) * 2.6).toFloat().coerceIn(0f, 1f) else 0f
-        smoothLeftVu = if (leftRms > smoothLeftVu) smoothLeftVu * 0.34f + leftRms * 0.66f else smoothLeftVu * 0.80f + leftRms * 0.20f
-        smoothRightVu = if (rightRms > smoothRightVu) smoothRightVu * 0.34f + rightRms * 0.66f else smoothRightVu * 0.80f + rightRms * 0.20f
-
-        leftPeakHold = if (smoothLeftVu >= leftPeakHold) smoothLeftVu else (leftPeakHold - 0.008f).coerceAtLeast(smoothLeftVu)
-        rightPeakHold = if (smoothRightVu >= rightPeakHold) smoothRightVu else (rightPeakHold - 0.008f).coerceAtLeast(smoothRightVu)
-
-        val (slotIdx, frame) = AudioSpectrumBus.beginWrite()
-        System.arraycopy(smoothBands, 0, frame.bands, 0, bandCount)
-        System.arraycopy(peakBands, 0, frame.peaks, 0, bandCount)
-        frame.leftVu = smoothLeftVu
-        frame.rightVu = smoothRightVu
-        frame.leftPeakHold = leftPeakHold
-        frame.rightPeakHold = rightPeakHold
-        frame.energy = (smoothLeftVu + smoothRightVu) * 0.5f
-        frame.bassEnergy = (bassSum / 5f).coerceIn(0f, 1f)
-        AudioSpectrumBus.commitWrite(slotIdx)
 
         outputBuffer.flip()
     }
@@ -411,6 +454,13 @@ class ReplayGainAudioProcessor : BaseAudioProcessor() {
             }
             len = len shl 1
         }
+    }
+
+    override fun onFlush() {
+        currentGain = targetLinearGain
+        currentLeftPan = targetLeftPan
+        currentRightPan = targetRightPan
+        AudioSpectrumBus.reset()
     }
 
     override fun onReset() {

@@ -29,6 +29,7 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.amptv.plex.AmpTvApplication
+import com.amptv.plex.data.local.VisualizerMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -71,11 +72,12 @@ class AmpPlaybackService : MediaSessionService() {
                     .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
                     .build()
             }
-        }.setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
+        }.setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
 
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+            .setSpatializationBehavior(C.SPATIALIZATION_BEHAVIOR_NEVER)
             .build()
 
         val dataSourceFactory = OkHttpDataSource.Factory(app.streamOkHttpClient)
@@ -183,6 +185,11 @@ class AmpPlaybackService : MediaSessionService() {
                 pureDirectSettingEnabled = session.pureDirectEnabled
                 replayGainProcessor.enabled = loudnessSettingEnabled
                 replayGainProcessor.pureDirectBypass = pureDirectSettingEnabled
+                replayGainProcessor.visualizerCaptureEnabled = !pureDirectSettingEnabled && (
+                    session.visualizerMode == VisualizerMode.VU_METERS ||
+                        session.visualizerMode == VisualizerMode.SPECTRUM ||
+                        session.visualizerMode == VisualizerMode.WAVEFORM
+                    )
                 replayGainProcessor.setPreampDb(session.replayGainPreampDb)
                 replayGainProcessor.setBalance(session.stereoBalance)
                 replayGainProcessor.monoDownmix = session.monoDownmixEnabled
@@ -190,6 +197,7 @@ class AmpPlaybackService : MediaSessionService() {
                 eqProcessor.lateNightDrc = session.eqPreset.lateNightDrc
                 eqProcessor.setBands(session.activeEqBandsDb)
                 if (pureDirectSettingEnabled) {
+                    AudioSpectrumBus.reset()
                     val params = player.playbackParameters
                     if (kotlin.math.abs(params.speed - 1.0f) > 0.005f || kotlin.math.abs(params.pitch - 1.0f) > 0.005f) {
                         player.setPlaybackParameters(PlaybackParameters(1.0f, 1.0f))

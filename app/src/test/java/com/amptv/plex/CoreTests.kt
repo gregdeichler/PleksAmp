@@ -1,5 +1,7 @@
 package com.amptv.plex
 
+import androidx.media3.common.C
+import androidx.media3.common.audio.AudioProcessor
 import com.amptv.plex.audio.AudioSpectrumBus
 import com.amptv.plex.audio.BiquadEqAudioProcessor
 import com.amptv.plex.audio.BookmarkPolicy
@@ -452,5 +454,51 @@ class CoreTests {
         assertEquals("", parsed.releaseNotes)
         assertEquals("app-debug.apk", parsed.assetName)
         assertEquals(SemVer(3, 2, 1), parsed.version)
+    }
+
+    @Test
+    fun audioProcessors_deactivateCompletelyInPureDirectAndFlatMode() {
+        val fmt = AudioProcessor.AudioFormat(44100, 2, C.ENCODING_PCM_16BIT)
+
+        val eq = BiquadEqAudioProcessor()
+        eq.bypass = true
+        assertEquals(AudioProcessor.AudioFormat.NOT_SET, eq.configure(fmt))
+        assertFalse(eq.isActive)
+
+        eq.bypass = false
+        eq.lateNightDrc = false
+        eq.setBands(List(10) { 0f })
+        assertEquals(AudioProcessor.AudioFormat.NOT_SET, eq.configure(fmt))
+        assertFalse(eq.isActive)
+
+        val boosted = List(10) { if (it == 0) 4.0f else 0f }
+        eq.setBands(boosted)
+        assertEquals(fmt, eq.configure(fmt))
+        assertTrue(eq.isActive)
+
+        val rg = ReplayGainAudioProcessor()
+        rg.pureDirectBypass = true
+        rg.enabled = true
+        rg.visualizerCaptureEnabled = true
+        assertEquals(AudioProcessor.AudioFormat.NOT_SET, rg.configure(fmt))
+        assertFalse(rg.isActive)
+
+        rg.pureDirectBypass = false
+        rg.enabled = false
+        rg.visualizerCaptureEnabled = false
+        rg.setPreampDb(0f)
+        rg.setBalance(0f)
+        rg.monoDownmix = false
+        assertEquals(AudioProcessor.AudioFormat.NOT_SET, rg.configure(fmt))
+        assertFalse(rg.isActive)
+
+        rg.enabled = true
+        assertEquals(fmt, rg.configure(fmt))
+        assertTrue(rg.isActive)
+
+        rg.enabled = false
+        rg.visualizerCaptureEnabled = true
+        assertEquals(fmt, rg.configure(fmt))
+        assertTrue(rg.isActive)
     }
 }

@@ -5,6 +5,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -45,9 +46,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -66,6 +71,7 @@ import com.amptv.plex.ui.components.formatDurationMs
 import com.amptv.plex.ui.theme.AmpColors
 import com.amptv.plex.ui.theme.PaletteCache
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun AlbumDetailScreen(
     albumRatingKey: String,
@@ -189,6 +195,8 @@ fun AlbumDetailScreen(
     val qualityBadge = tracks.firstOrNull()?.audioQualityLabel?.takeIf { it.isNotBlank() }
 
     val playButtonFocus = remember { FocusRequester() }
+    val leftColumnFocus = remember { FocusRequester() }
+    val trackListFocus = remember { FocusRequester() }
     LaunchedEffect(albumRatingKey, tracks.isNotEmpty()) {
         if (tracks.isNotEmpty()) {
             runCatching { playButtonFocus.requestFocus() }
@@ -214,7 +222,16 @@ fun AlbumDetailScreen(
             Column(
                 modifier = Modifier
                     .width(276.dp)
-                    .verticalScroll(rememberScrollState()),
+                    .verticalScroll(rememberScrollState())
+                    .focusRequester(leftColumnFocus)
+                    .focusRestorer { playButtonFocus }
+                    .focusProperties {
+                        exit = { dir ->
+                            if (dir == FocusDirection.Right && tracks.isNotEmpty()) trackListFocus
+                            else FocusRequester.Default
+                        }
+                    }
+                    .focusGroup(),
             ) {
                 AmpPillButton(
                     label = "Back",
@@ -368,7 +385,17 @@ fun AlbumDetailScreen(
 
             // Right Tracklist + Discovery Column
             LazyColumn(
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .focusRequester(trackListFocus)
+                    .focusRestorer()
+                    .focusProperties {
+                        exit = { dir ->
+                            if (dir == FocusDirection.Left) leftColumnFocus
+                            else FocusRequester.Default
+                        }
+                    }
+                    .focusGroup(),
                 contentPadding = PaddingValues(bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(7.dp),
             ) {

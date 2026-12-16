@@ -12,6 +12,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -85,9 +86,11 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -361,6 +364,8 @@ fun NowPlayingScreen(
 
         val drawerOpen = sidePanel != SidePanel.NONE
         val playPauseFocus = remember { FocusRequester() }
+        val consoleFocus = remember { FocusRequester() }
+        val drawerGroupFocus = remember { FocusRequester() }
         val drawerFocus = remember { FocusRequester() }
         val lyricsPillFocus = remember { FocusRequester() }
 
@@ -493,7 +498,19 @@ fun NowPlayingScreen(
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxHeight(),
+                    .fillMaxHeight()
+                    .focusRequester(consoleFocus)
+                    .focusRestorer { playPauseFocus }
+                    .focusProperties {
+                        exit = { dir ->
+                            when (dir) {
+                                FocusDirection.Left -> navRailFocusRequester
+                                FocusDirection.Right -> if (drawerOpen) drawerGroupFocus else FocusRequester.Default
+                                else -> FocusRequester.Default
+                            }
+                        }
+                    }
+                    .focusGroup(),
                 verticalArrangement = Arrangement.Center,
             ) {
                 Row(
@@ -785,6 +802,7 @@ fun NowPlayingScreen(
                             compact = true,
                             selected = sidePanel == SidePanel.ALBUM_TRACKS,
                             accentColor = accent,
+                            modifier = Modifier.focusProperties { left = navRailFocusRequester },
                             onClick = {
                                 lastInteractionTick++
                                 sidePanel = if (sidePanel == SidePanel.ALBUM_TRACKS) SidePanel.NONE else SidePanel.ALBUM_TRACKS
@@ -828,7 +846,15 @@ fun NowPlayingScreen(
                 Surface(
                     modifier = Modifier
                         .width(if (sidePanel == SidePanel.LINER_NOTES) 280.dp else 272.dp)
-                        .fillMaxHeight(),
+                        .fillMaxHeight()
+                        .focusRequester(drawerGroupFocus)
+                        .focusRestorer { drawerFocus }
+                        .focusProperties {
+                            exit = { dir ->
+                                if (dir == FocusDirection.Left) consoleFocus else FocusRequester.Default
+                            }
+                        }
+                        .focusGroup(),
                     shape = RoundedCornerShape(20.dp),
                     color = Color(0xB8080A10),
                     border = BorderStroke(1.dp, AmpColors.Divider),

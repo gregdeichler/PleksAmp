@@ -170,7 +170,7 @@ fun SettingsScreen(
         // item index 1: Audio Engine & DSP Tuning
         item(key = "settings_audio") {
             val directSubtitle = if (session.pureDirectEnabled) {
-                "Pure Direct ACTIVE: EQ, ReplayGain, Preamp, Balance, Mono & Crossfade are bit-bypassed" +
+                "Pure Direct ACTIVE: 0 AudioProcessors • Spatializer OFF • Bit-True PCM" +
                     if (telemetry.hardwareDirectSupported) " • Hardware Direct PCM ready" else ""
             } else {
                 "Pure Direct bypass, loudness leveling, preamp (${String.format("%+.1fdB", session.replayGainPreampDb)}), crossfade (${session.crossfadeOption.label}), balance & mono"

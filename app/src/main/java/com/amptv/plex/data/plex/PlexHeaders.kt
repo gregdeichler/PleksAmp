@@ -6,7 +6,7 @@ import okhttp3.Response
 
 object PlexHeaders {
     const val PRODUCT = "PleksAmp"
-    const val VERSION = "3.2.1"
+    const val VERSION = "3.2.2"
     const val PLATFORM = "Android TV"
     val DEVICE_NAME: String = "${Build.MANUFACTURER} ${Build.MODEL}".trim().ifBlank { "Google TV" }
 

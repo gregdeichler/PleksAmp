@@ -14,6 +14,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -59,9 +60,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
@@ -101,6 +105,7 @@ enum class NavTab(val label: String, val icon: ImageVector) {
     SETTINGS("Settings", Icons.Rounded.Settings),
 }
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun AmpNavRail(
     selectedTab: NavTab,
@@ -109,6 +114,7 @@ fun AmpNavRail(
     showUpdateDot: Boolean = false,
     accentColor: Color = AmpColors.Amber,
     navFocusRequester: FocusRequester = remember { FocusRequester() },
+    contentFocusRequester: FocusRequester? = null,
     onSelectTab: (NavTab) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -127,7 +133,17 @@ fun AmpNavRail(
                 .weight(1f)
                 .fillMaxHeight()
                 .verticalScroll(rememberScrollState())
-                .padding(vertical = 10.dp, horizontal = 8.dp),
+                .padding(vertical = 10.dp, horizontal = 8.dp)
+                .focusProperties {
+                    exit = { dir ->
+                        if (dir == FocusDirection.Right && contentFocusRequester != null) {
+                            contentFocusRequester
+                        } else {
+                            FocusRequester.Default
+                        }
+                    }
+                }
+                .focusGroup(),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {

@@ -203,7 +203,7 @@ fun HomeScreen(
                         .fillMaxWidth()
                         .padding(horizontal = 36.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalAlignment = Alignment.Bottom,
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
