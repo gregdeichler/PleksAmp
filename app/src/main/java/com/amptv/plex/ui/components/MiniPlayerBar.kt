@@ -32,6 +32,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.Key
@@ -42,6 +43,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
@@ -62,6 +64,7 @@ fun MiniPlayerBar(
     modifier: Modifier = Modifier,
 ) {
     val track = playbackState.currentTrack ?: return
+    val focusManager = LocalFocusManager.current
     val accent = playbackState.palette.accent
     val bgTint = playbackState.palette.primary.copy(alpha = 0.28f)
     var cardFocused by remember { mutableStateOf(false) }
@@ -91,7 +94,8 @@ fun MiniPlayerBar(
                     .padding(horizontal = 10.dp, vertical = 5.dp)
                     .onKeyEvent { ev ->
                         if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft && navRailFocusRequester != null) {
-                            runCatching {
+                            val moved = runCatching { focusManager.moveFocus(FocusDirection.Left) }.getOrDefault(false)
+                            if (moved) true else runCatching {
                                 navRailFocusRequester.requestFocus()
                                 true
                             }.getOrDefault(false)

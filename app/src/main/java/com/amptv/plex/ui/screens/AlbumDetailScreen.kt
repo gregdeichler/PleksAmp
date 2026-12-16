@@ -226,7 +226,8 @@ fun AlbumDetailScreen(
                     .verticalScroll(rememberScrollState())
                     .onKeyEvent { ev ->
                         if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionRight && tracks.isNotEmpty()) {
-                            runCatching { firstTrackFocus.requestFocus(); true }.getOrElse {
+                            val moved = runCatching { focusManager.moveFocus(FocusDirection.Right) }.getOrDefault(false)
+                            if (moved) true else runCatching { firstTrackFocus.requestFocus(); true }.getOrElse {
                                 runCatching { focusManager.moveFocus(FocusDirection.Next) }.getOrDefault(false)
                             }
                         } else {
@@ -390,7 +391,8 @@ fun AlbumDetailScreen(
                     .weight(1f)
                     .onKeyEvent { ev ->
                         if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
-                            runCatching { playButtonFocus.requestFocus(); true }.getOrDefault(false)
+                            val moved = runCatching { focusManager.moveFocus(FocusDirection.Left) }.getOrDefault(false)
+                            if (moved) true else runCatching { playButtonFocus.requestFocus(); true }.getOrDefault(false)
                         } else {
                             false
                         }

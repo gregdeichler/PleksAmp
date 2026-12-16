@@ -85,6 +85,7 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
@@ -103,6 +104,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -164,6 +166,7 @@ fun NowPlayingScreen(
     primaryFocusRequester: FocusRequester = remember { FocusRequester() },
 ) {
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
     val scope = rememberCoroutineScope()
     val sessionState by repository.sessionFlow.collectAsState(initial = null)
     val telemetry by AudioSpectrumBus.telemetry.collectAsState()
@@ -500,9 +503,13 @@ fun NowPlayingScreen(
                     .onKeyEvent { ev ->
                         if (ev.type != KeyEventType.KeyDown) return@onKeyEvent false
                         when (ev.key) {
-                            Key.DirectionLeft -> runCatching { navRailFocusRequester.requestFocus(); true }.getOrDefault(false)
+                            Key.DirectionLeft -> {
+                                val moved = runCatching { focusManager.moveFocus(FocusDirection.Left) }.getOrDefault(false)
+                                if (moved) true else runCatching { navRailFocusRequester.requestFocus(); true }.getOrDefault(false)
+                            }
                             Key.DirectionRight -> if (drawerOpen) {
-                                runCatching { drawerFocus.requestFocus(); true }.getOrDefault(false)
+                                val moved = runCatching { focusManager.moveFocus(FocusDirection.Right) }.getOrDefault(false)
+                                if (moved) true else runCatching { drawerFocus.requestFocus(); true }.getOrDefault(false)
                             } else false
                             else -> false
                         }
@@ -845,7 +852,8 @@ fun NowPlayingScreen(
                         .fillMaxHeight()
                         .onKeyEvent { ev ->
                             if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
-                                runCatching { playPauseFocus.requestFocus(); true }.getOrDefault(false)
+                                val moved = runCatching { focusManager.moveFocus(FocusDirection.Left) }.getOrDefault(false)
+                                if (moved) true else runCatching { playPauseFocus.requestFocus(); true }.getOrDefault(false)
                             } else {
                                 false
                             }

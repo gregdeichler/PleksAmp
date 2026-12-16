@@ -587,7 +587,8 @@ private fun AmpTvRoot(
                             }
                             .onKeyEvent { ev ->
                                 if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
-                                    runCatching { navRailFocusRequester.requestFocus(); true }.getOrDefault(false)
+                                    val moved = runCatching { focusManager.moveFocus(FocusDirection.Left) }.getOrDefault(false)
+                                    if (moved) true else runCatching { navRailFocusRequester.requestFocus(); true }.getOrDefault(false)
                                 } else {
                                     false
                                 }
@@ -721,7 +722,8 @@ private fun AmpTvRoot(
                                 .background(AmpColors.Obsidian)
                                 .onKeyEvent { ev ->
                                     if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
-                                        runCatching { navRailFocusRequester.requestFocus(); true }.getOrDefault(false)
+                                        val moved = runCatching { focusManager.moveFocus(FocusDirection.Left) }.getOrDefault(false)
+                                        if (moved) true else runCatching { navRailFocusRequester.requestFocus(); true }.getOrDefault(false)
                                     } else {
                                         false
                                     }
