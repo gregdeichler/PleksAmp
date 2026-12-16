@@ -15,6 +15,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
+import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
@@ -29,6 +30,7 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.amptv.plex.AmpTvApplication
+import com.amptv.plex.data.local.AudioOutputMode
 import com.amptv.plex.data.local.VisualizerMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -49,6 +51,9 @@ class AmpPlaybackService : MediaSessionService() {
 
     @Volatile
     private var pureDirectSettingEnabled: Boolean = false
+
+    @Volatile
+    private var audioOutputMode: AudioOutputMode = AudioOutputMode.PCM_DIRECT
 
     @OptIn(UnstableApi::class)
     override fun onCreate() {
@@ -118,6 +123,29 @@ class AmpPlaybackService : MediaSessionService() {
         })
 
         player.addAnalyticsListener(object : AnalyticsListener {
+            override fun onAudioTrackInitialized(
+                eventTime: AnalyticsListener.EventTime,
+                audioTrackConfig: AudioSink.AudioTrackConfig,
+            ) {
+                val encLabel = when (audioTrackConfig.encoding) {
+                    C.ENCODING_AC3 -> "Dolby Digital AC-3 Bitstream"
+                    C.ENCODING_E_AC3, C.ENCODING_E_AC3_JOC -> "Dolby Digital+ E-AC-3 Bitstream"
+                    C.ENCODING_DTS, C.ENCODING_DTS_HD -> "DTS Bitstream"
+                    C.ENCODING_DOLBY_TRUEHD -> "Dolby TrueHD Bitstream"
+                    C.ENCODING_PCM_24BIT, C.ENCODING_PCM_24BIT_BIG_ENDIAN -> "PCM 24-bit"
+                    C.ENCODING_PCM_32BIT, C.ENCODING_PCM_32BIT_BIG_ENDIAN -> "PCM 32-bit"
+                    C.ENCODING_PCM_FLOAT -> "PCM Float"
+                    C.ENCODING_PCM_16BIT -> "PCM 16-bit"
+                    else -> "Encoded Audio (${audioTrackConfig.encoding})"
+                }
+                val finalLabel = if (audioTrackConfig.offload) "HW Offload • $encLabel" else encLabel
+                Log.i(
+                    "PleksAmp",
+                    "AudioTrack initialized: encoding=${audioTrackConfig.encoding}, offload=${audioTrackConfig.offload}, rate=${audioTrackConfig.sampleRate}"
+                )
+                AudioSpectrumBus.publishTelemetry { it.copy(audioTrackOutputLabel = finalLabel) }
+            }
+
             override fun onAudioDecoderInitialized(
                 eventTime: AnalyticsListener.EventTime,
                 decoderName: String,
@@ -183,34 +211,66 @@ class AmpPlaybackService : MediaSessionService() {
             app.authStore.sessionFlow.collect { session ->
                 loudnessSettingEnabled = session.loudnessLevelingEnabled
                 pureDirectSettingEnabled = session.pureDirectEnabled
-                replayGainProcessor.enabled = loudnessSettingEnabled
-                replayGainProcessor.pureDirectBypass = pureDirectSettingEnabled
-                replayGainProcessor.visualizerCaptureEnabled = !pureDirectSettingEnabled && (
+                val outputModeChanged = audioOutputMode != session.audioOutputMode
+                audioOutputMode = session.audioOutputMode
+                val nonPcm = audioOutputMode != AudioOutputMode.PCM_DIRECT
+                val effectiveBypass = pureDirectSettingEnabled || nonPcm
+                val vizCapture = !nonPcm && (
                     session.visualizerMode == VisualizerMode.VU_METERS ||
                         session.visualizerMode == VisualizerMode.SPECTRUM ||
                         session.visualizerMode == VisualizerMode.WAVEFORM
                     )
+                replayGainProcessor.enabled = loudnessSettingEnabled && !effectiveBypass
+                replayGainProcessor.forceOffloadBypass = nonPcm
+                replayGainProcessor.pureDirectBypass = effectiveBypass
+                replayGainProcessor.visualizerCaptureEnabled = vizCapture
                 replayGainProcessor.setPreampDb(session.replayGainPreampDb)
                 replayGainProcessor.setBalance(session.stereoBalance)
                 replayGainProcessor.monoDownmix = session.monoDownmixEnabled
-                eqProcessor.bypass = pureDirectSettingEnabled
+                eqProcessor.bypass = effectiveBypass
                 eqProcessor.lateNightDrc = session.eqPreset.lateNightDrc
                 eqProcessor.setBands(session.activeEqBandsDb)
-                if (pureDirectSettingEnabled) {
-                    AudioSpectrumBus.reset()
+                if (effectiveBypass) {
+                    if (nonPcm || !vizCapture) {
+                        AudioSpectrumBus.reset()
+                    }
                     val params = player.playbackParameters
                     if (kotlin.math.abs(params.speed - 1.0f) > 0.005f || kotlin.math.abs(params.pitch - 1.0f) > 0.005f) {
                         player.setPlaybackParameters(PlaybackParameters(1.0f, 1.0f))
                     }
                 }
+                if (outputModeChanged || player.trackSelectionParameters.audioOffloadPreferences.audioOffloadMode != (
+                        if (nonPcm) TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED
+                        else TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED
+                        )
+                ) {
+                    val offloadPrefs = TrackSelectionParameters.AudioOffloadPreferences.Builder()
+                        .setAudioOffloadMode(
+                            if (nonPcm) TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED
+                            else TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED
+                        )
+                        .setIsGaplessSupportRequired(false)
+                        .setIsSpeedChangeSupportRequired(false)
+                        .build()
+                    player.trackSelectionParameters = player.trackSelectionParameters
+                        .buildUpon()
+                        .setAudioOffloadPreferences(offloadPrefs)
+                        .build()
+                }
                 AudioSpectrumBus.publishTelemetry {
                     it.copy(
-                        pureDirectActive = pureDirectSettingEnabled,
-                        eqLabel = if (pureDirectSettingEnabled) "Bypassed (Pure Direct)" else session.eqPreset.label,
-                        preampDb = if (pureDirectSettingEnabled) 0f else session.replayGainPreampDb,
-                        stereoBalance = if (pureDirectSettingEnabled) 0f else session.stereoBalance,
-                        monoDownmix = if (pureDirectSettingEnabled) false else session.monoDownmixEnabled,
-                        crossfadeLabel = if (pureDirectSettingEnabled) "Off (Pure Direct)" else session.crossfadeOption.label,
+                        pureDirectActive = effectiveBypass,
+                        eqLabel = if (nonPcm) {
+                            "Bypassed (${audioOutputMode.shortLabel})"
+                        } else if (pureDirectSettingEnabled) {
+                            "Bypassed (Pure Direct)"
+                        } else {
+                            session.eqPreset.label
+                        },
+                        preampDb = if (effectiveBypass) 0f else session.replayGainPreampDb,
+                        stereoBalance = if (effectiveBypass) 0f else session.stereoBalance,
+                        monoDownmix = if (effectiveBypass) false else session.monoDownmixEnabled,
+                        crossfadeLabel = if (effectiveBypass) "Off (Pure Direct)" else session.crossfadeOption.label,
                     )
                 }
             }
@@ -219,14 +279,16 @@ class AmpPlaybackService : MediaSessionService() {
         mediaSession = MediaSession.Builder(this, player).build()
     }
 
-    @OptIn(UnstableApi::class)
     private fun applyReplayGainFor(mediaItem: MediaItem?) {
         val extras: Bundle? = mediaItem?.mediaMetadata?.extras
         val itemEnabled = extras?.getBoolean(EXTRA_LOUDNESS_ENABLED, loudnessSettingEnabled) ?: loudnessSettingEnabled
+        val nonPcm = audioOutputMode != AudioOutputMode.PCM_DIRECT
+        val effectiveBypass = pureDirectSettingEnabled || nonPcm
         val gainDb = if (extras?.containsKey(EXTRA_GAIN_DB) == true) extras.getFloat(EXTRA_GAIN_DB) else null
         val peak = if (extras?.containsKey(EXTRA_PEAK) == true) extras.getFloat(EXTRA_PEAK) else null
-        replayGainProcessor.enabled = loudnessSettingEnabled && itemEnabled && !pureDirectSettingEnabled
-        replayGainProcessor.pureDirectBypass = pureDirectSettingEnabled
+        replayGainProcessor.enabled = loudnessSettingEnabled && itemEnabled && !effectiveBypass
+        replayGainProcessor.forceOffloadBypass = nonPcm
+        replayGainProcessor.pureDirectBypass = effectiveBypass
         replayGainProcessor.setTrackLoudness(gainDb, peak)
     }
 

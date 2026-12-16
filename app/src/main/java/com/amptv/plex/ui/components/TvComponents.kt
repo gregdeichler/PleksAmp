@@ -14,7 +14,6 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -60,12 +59,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
@@ -105,7 +101,6 @@ enum class NavTab(val label: String, val icon: ImageVector) {
     SETTINGS("Settings", Icons.Rounded.Settings),
 }
 
-@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun AmpNavRail(
     selectedTab: NavTab,
@@ -114,10 +109,15 @@ fun AmpNavRail(
     showUpdateDot: Boolean = false,
     accentColor: Color = AmpColors.Amber,
     navFocusRequester: FocusRequester = remember { FocusRequester() },
-    contentFocusRequester: FocusRequester? = null,
+    onExitRight: () -> Boolean = { false },
     onSelectTab: (NavTab) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val effectiveSelectedTab = if (selectedTab == NavTab.NOW_PLAYING && !hasActiveTrack) {
+        NavTab.HOME
+    } else {
+        selectedTab
+    }
     Row(
         modifier = modifier
             .width(80.dp)
@@ -133,17 +133,7 @@ fun AmpNavRail(
                 .weight(1f)
                 .fillMaxHeight()
                 .verticalScroll(rememberScrollState())
-                .padding(vertical = 10.dp, horizontal = 8.dp)
-                .focusProperties {
-                    exit = { dir ->
-                        if (dir == FocusDirection.Right && contentFocusRequester != null) {
-                            contentFocusRequester
-                        } else {
-                            FocusRequester.Default
-                        }
-                    }
-                }
-                .focusGroup(),
+                .padding(vertical = 10.dp, horizontal = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
@@ -166,6 +156,7 @@ fun AmpNavRail(
             NavTab.entries.forEach { tab ->
                 if (tab == NavTab.NOW_PLAYING && !hasActiveTrack) return@forEach
                 val isSelected = tab == selectedTab
+                val attachNavRequester = tab == effectiveSelectedTab
                 var isFocused by remember { mutableStateOf(false) }
                 val scale by animateFloatAsState(
                     targetValue = if (isFocused) 1.07f else 1f,
@@ -200,13 +191,20 @@ fun AmpNavRail(
                     Surface(
                         modifier = Modifier
                             .align(Alignment.Center)
-                            .then(if (isSelected) Modifier.focusRequester(navFocusRequester) else Modifier)
+                            .then(if (attachNavRequester) Modifier.focusRequester(navFocusRequester) else Modifier)
                             .size(width = 58.dp, height = 44.dp)
                             .graphicsLayer {
                                 scaleX = scale
                                 scaleY = scale
                             }
                             .onFocusChanged { isFocused = it.isFocused }
+                            .onPreviewKeyEvent { ev ->
+                                if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionRight) {
+                                    runCatching { onExitRight() }.getOrDefault(false)
+                                } else {
+                                    false
+                                }
+                            }
                             .clickable { onSelectTab(tab) },
                         shape = RoundedCornerShape(12.dp),
                         color = bgColor,

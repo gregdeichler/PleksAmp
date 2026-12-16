@@ -79,6 +79,7 @@ import com.amptv.plex.BuildConfig
 import com.amptv.plex.audio.AudioSpectrumBus
 import com.amptv.plex.audio.BiquadEqAudioProcessor
 import com.amptv.plex.data.local.AmpSession
+import com.amptv.plex.data.local.AudioOutputMode
 import com.amptv.plex.data.local.EqPreset
 import com.amptv.plex.data.repository.PlexRepository
 import com.amptv.plex.ui.components.AmpPillButton
@@ -169,14 +170,34 @@ fun SettingsScreen(
 
         // item index 1: Audio Engine & DSP Tuning
         item(key = "settings_audio") {
-            val directSubtitle = if (session.pureDirectEnabled) {
-                "Pure Direct ACTIVE: 0 AudioProcessors • Spatializer OFF • Bit-True PCM" +
-                    if (telemetry.hardwareDirectSupported) " • Hardware Direct PCM ready" else ""
-            } else {
-                "Pure Direct bypass, loudness leveling, preamp (${String.format("%+.1fdB", session.replayGainPreampDb)}), crossfade (${session.crossfadeOption.label}), balance & mono"
+            val liveOut = telemetry.audioTrackOutputLabel.takeIf { it.isNotBlank() }
+            val directSubtitle = when {
+                session.audioOutputMode != AudioOutputMode.PCM_DIRECT -> {
+                    "Output: ${session.audioOutputMode.label} • DSP bypassed for hardware/bitstream output" +
+                        if (liveOut != null) " • Active: $liveOut" else ""
+                }
+                session.pureDirectEnabled -> {
+                    "Pure Direct ACTIVE: 0 AudioProcessors • Spatializer OFF • Bit-True PCM" +
+                        if (liveOut != null) " • Active: $liveOut"
+                        else if (telemetry.hardwareDirectSupported) " • Hardware Direct PCM ready" else ""
+                }
+                else -> {
+                    "Pure Direct bypass, loudness leveling, preamp (${String.format("%+.1fdB", session.replayGainPreampDb)}), crossfade (${session.crossfadeOption.label}), balance & mono" +
+                        if (liveOut != null) " • Active: $liveOut" else ""
+                }
             }
             SettingsCard(title = "Audio Engine & Tuning", subtitle = directSubtitle) {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    item(key = "audio_output_mode_cycle") {
+                        AmpPillButton(
+                            label = "Output: ${session.audioOutputMode.label}",
+                            icon = Icons.Rounded.HighQuality,
+                            compact = true,
+                            selected = session.audioOutputMode != AudioOutputMode.PCM_DIRECT,
+                            accentColor = accentColor,
+                            onClick = { scope.launch { repository.setAudioOutputMode(session.audioOutputMode.next()) } },
+                        )
+                    }
                     item(key = "pure_direct_toggle") {
                         AmpPillButton(
                             label = "Pure Direct: ${if (session.pureDirectEnabled) "ON" else "OFF"}",

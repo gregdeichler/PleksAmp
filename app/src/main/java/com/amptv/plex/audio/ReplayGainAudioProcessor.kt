@@ -40,6 +40,9 @@ class ReplayGainAudioProcessor : BaseAudioProcessor() {
     var visualizerCaptureEnabled: Boolean = false
 
     @Volatile
+    var forceOffloadBypass: Boolean = false
+
+    @Volatile
     private var preampDb: Float = 0f
 
     @Volatile
@@ -141,13 +144,13 @@ class ReplayGainAudioProcessor : BaseAudioProcessor() {
     }
 
     fun shouldBypassCompletely(): Boolean {
-        return pureDirectBypass || (
-            !enabled &&
-                abs(preampDb) <= 0.01f &&
-                abs(balance) <= 0.001f &&
-                !monoDownmix &&
-                !visualizerCaptureEnabled
-            )
+        if (forceOffloadBypass) return true
+        if (pureDirectBypass) return !visualizerCaptureEnabled
+        return !enabled &&
+            abs(preampDb) <= 0.01f &&
+            abs(balance) <= 0.001f &&
+            !monoDownmix &&
+            !visualizerCaptureEnabled
     }
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
@@ -170,7 +173,7 @@ class ReplayGainAudioProcessor : BaseAudioProcessor() {
         val remaining = inputBuffer.remaining()
         if (remaining <= 0) return
 
-        if (pureDirectBypass) {
+        if (forceOffloadBypass || (pureDirectBypass && !visualizerCaptureEnabled)) {
             currentGain = 1.0f
             currentLeftPan = 1.0f
             currentRightPan = 1.0f
@@ -196,10 +199,10 @@ class ReplayGainAudioProcessor : BaseAudioProcessor() {
         }
         val outputBuffer = replaceOutputBuffer(remaining)
 
-        val desiredGain = computeTargetGain(enabled, trackGainDb, trackPeak, preampDb)
-        val desiredLeft = targetLeftPan
-        val desiredRight = targetRightPan
-        val doMono = monoDownmix && channelCount >= 2
+        val desiredGain = if (pureDirectBypass) 1.0f else computeTargetGain(enabled, trackGainDb, trackPeak, preampDb)
+        val desiredLeft = if (pureDirectBypass) 1.0f else targetLeftPan
+        val desiredRight = if (pureDirectBypass) 1.0f else targetRightPan
+        val doMono = monoDownmix && !pureDirectBypass && channelCount >= 2
 
         val hasGainWork = abs(desiredGain - 1f) > EPS || abs(currentGain - 1f) > EPS
         val hasPanWork = channelCount >= 2 && (

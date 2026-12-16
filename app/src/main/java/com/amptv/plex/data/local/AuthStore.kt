@@ -84,6 +84,18 @@ enum class CrossfadeOption(val seconds: Int, val label: String) {
     }
 }
 
+enum class AudioOutputMode(val label: String, val shortLabel: String) {
+    PCM_DIRECT("PCM (Direct / DSP)", "PCM"),
+    DOLBY_BITSTREAM("Dolby Digital AC-3 (No PCM)", "Dolby (No PCM)"),
+    HW_OFFLOAD("Hardware Offload (No Mixer)", "HW Offload");
+
+    fun next(): AudioOutputMode = when (this) {
+        PCM_DIRECT -> DOLBY_BITSTREAM
+        DOLBY_BITSTREAM -> HW_OFFLOAD
+        HW_OFFLOAD -> PCM_DIRECT
+    }
+}
+
 data class AmpSession(
     val clientId: String,
     val authToken: String?,
@@ -112,6 +124,7 @@ data class AmpSession(
     val monoDownmixEnabled: Boolean = false,
     val crossfadeOption: CrossfadeOption = CrossfadeOption.OFF,
     val playbackSpeed: Float = 1.0f,
+    val audioOutputMode: AudioOutputMode = AudioOutputMode.PCM_DIRECT,
     // v3.2.0 LAN, Companion & Multi-Box Sync (OFF by default)
     val lanServerEnabled: Boolean = false,
     val plexCompanionEnabled: Boolean = false,
@@ -170,6 +183,7 @@ class AuthStore(private val context: Context) {
         val MONO_DOWNMIX = booleanPreferencesKey("mono_downmix")
         val CROSSFADE_SECONDS = intPreferencesKey("crossfade_seconds")
         val PLAYBACK_SPEED = floatPreferencesKey("playback_speed")
+        val AUDIO_OUTPUT_MODE = stringPreferencesKey("audio_output_mode")
         val LAN_SERVER_ENABLED = booleanPreferencesKey("lan_server_enabled")
         val PLEX_COMPANION_ENABLED = booleanPreferencesKey("plex_companion_enabled")
         val PARTY_JUKEBOX_ENABLED = booleanPreferencesKey("party_jukebox_enabled")
@@ -231,6 +245,8 @@ class AuthStore(private val context: Context) {
             monoDownmixEnabled = prefs[Keys.MONO_DOWNMIX] ?: false,
             crossfadeOption = crossfadeOpt,
             playbackSpeed = (prefs[Keys.PLAYBACK_SPEED] ?: 1.0f).coerceIn(0.5f, 2.0f),
+            audioOutputMode = prefs[Keys.AUDIO_OUTPUT_MODE]?.let { runCatching { AudioOutputMode.valueOf(it) }.getOrNull() }
+                ?: AudioOutputMode.PCM_DIRECT,
             lanServerEnabled = prefs[Keys.LAN_SERVER_ENABLED] ?: false,
             plexCompanionEnabled = prefs[Keys.PLEX_COMPANION_ENABLED] ?: false,
             partyJukeboxEnabled = prefs[Keys.PARTY_JUKEBOX_ENABLED] ?: false,
@@ -320,6 +336,10 @@ class AuthStore(private val context: Context) {
 
     suspend fun setPlaybackSpeed(speed: Float) {
         context.ampDataStore.edit { it[Keys.PLAYBACK_SPEED] = speed.coerceIn(0.5f, 2.0f) }
+    }
+
+    suspend fun setAudioOutputMode(mode: AudioOutputMode) {
+        context.ampDataStore.edit { it[Keys.AUDIO_OUTPUT_MODE] = mode.name }
     }
 
     suspend fun setAmbientMode(enabled: Boolean) {

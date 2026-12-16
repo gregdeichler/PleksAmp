@@ -48,14 +48,17 @@ import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
@@ -275,9 +278,9 @@ private fun AmpTvRoot(
     var showServerLibrarySwitcher by remember { mutableStateOf(false) }
     var showConnectModal by remember { mutableStateOf(false) }
     var triggerVoiceOnSearchEntry by remember { mutableStateOf(false) }
+    val focusManager = LocalFocusManager.current
     val navRailFocusRequester = remember { FocusRequester() }
-    val tabContentFocusRequester = remember { FocusRequester() }
-    val detailContentFocusRequester = remember { FocusRequester() }
+    val nowPlayingPrimaryFocus = remember { FocusRequester() }
 
     LaunchedEffect(voiceTick) {
         if (voiceTick > 0) {
@@ -541,7 +544,21 @@ private fun AmpTvRoot(
                 showUpdateDot = updateReadyRelease != null,
                 accentColor = activeAccent,
                 navFocusRequester = navRailFocusRequester,
-                contentFocusRequester = if (activeRoute != null) detailContentFocusRequester else tabContentFocusRequester,
+                onExitRight = {
+                    if (activeRoute == null && selectedTab == NavTab.NOW_PLAYING) {
+                        runCatching { nowPlayingPrimaryFocus.requestFocus(); true }.getOrElse {
+                            runCatching {
+                                focusManager.moveFocus(FocusDirection.Right) ||
+                                    focusManager.moveFocus(FocusDirection.Next)
+                            }.getOrDefault(false)
+                        }
+                    } else {
+                        runCatching {
+                            focusManager.moveFocus(FocusDirection.Right) ||
+                                focusManager.moveFocus(FocusDirection.Next)
+                        }.getOrDefault(false)
+                    }
+                },
                 onSelectTab = { tab ->
                     backStack.clear()
                     pendingQuickAction = null
@@ -565,11 +582,15 @@ private fun AmpTvRoot(
                         modifier = Modifier
                             .fillMaxSize()
                             .graphicsLayer { alpha = if (route != null) 0f else 1f }
-                            .focusRequester(tabContentFocusRequester)
-                            .focusRestorer()
                             .focusProperties {
                                 enter = { if (route != null) FocusRequester.Cancel else FocusRequester.Default }
-                                exit = { dir -> if (dir == FocusDirection.Left) navRailFocusRequester else FocusRequester.Default }
+                            }
+                            .onKeyEvent { ev ->
+                                if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
+                                    runCatching { navRailFocusRequester.requestFocus(); true }.getOrDefault(false)
+                                } else {
+                                    false
+                                }
                             }
                             .focusGroup(),
                     ) {
@@ -674,6 +695,7 @@ private fun AmpTvRoot(
                                     pushRoute(DetailRoute.VideoPlayer(videos, startIdx, artistName))
                                 },
                                 hasActiveConnectOrSync = hasActiveConnectOrSync,
+                                primaryFocusRequester = nowPlayingPrimaryFocus,
                             )
                             NavTab.SETTINGS -> SettingsScreen(
                                 session = activeSession,
@@ -697,10 +719,12 @@ private fun AmpTvRoot(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .background(AmpColors.Obsidian)
-                                .focusRequester(detailContentFocusRequester)
-                                .focusRestorer()
-                                .focusProperties {
-                                    exit = { dir -> if (dir == FocusDirection.Left) navRailFocusRequester else FocusRequester.Default }
+                                .onKeyEvent { ev ->
+                                    if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
+                                        runCatching { navRailFocusRequester.requestFocus(); true }.getOrDefault(false)
+                                    } else {
+                                        false
+                                    }
                                 }
                                 .focusGroup(),
                         ) {

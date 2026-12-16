@@ -43,6 +43,7 @@ data class AudioTelemetry(
     val monoDownmix: Boolean = false,
     val playbackSpeed: Float = 1.0f,
     val crossfadeLabel: String = "Auto Ramp",
+    val audioTrackOutputLabel: String = "",
 )
 
 /**

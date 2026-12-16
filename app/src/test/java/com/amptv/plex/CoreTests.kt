@@ -477,9 +477,23 @@ class CoreTests {
         assertTrue(eq.isActive)
 
         val rg = ReplayGainAudioProcessor()
+        // Force offload / Dolby bitstream always disables all processors
+        rg.forceOffloadBypass = true
         rg.pureDirectBypass = true
         rg.enabled = true
         rg.visualizerCaptureEnabled = true
+        assertEquals(AudioProcessor.AudioFormat.NOT_SET, rg.configure(fmt))
+        assertFalse(rg.isActive)
+
+        // In PCM Pure Direct with VU/Spectrum/Soundwave active, processor stays active as read-only tap
+        rg.forceOffloadBypass = false
+        rg.pureDirectBypass = true
+        rg.visualizerCaptureEnabled = true
+        assertEquals(fmt, rg.configure(fmt))
+        assertTrue(rg.isActive)
+
+        // In PCM Pure Direct with Vinyl/Gallery visualizer (capture off), processor deactivates completely
+        rg.visualizerCaptureEnabled = false
         assertEquals(AudioProcessor.AudioFormat.NOT_SET, rg.configure(fmt))
         assertFalse(rg.isActive)
 
@@ -500,5 +514,30 @@ class CoreTests {
         rg.visualizerCaptureEnabled = true
         assertEquals(fmt, rg.configure(fmt))
         assertTrue(rg.isActive)
+    }
+
+    @Test
+    fun buildDolbyBitstreamUrl_containsAc3CodecAndHighBitrate() {
+        val ac3Url = PlexRepository.buildDolbyBitstreamUrl(
+            serverBaseUrl = "http://192.168.1.10:32400/",
+            serverToken = "tok-xyz",
+            clientId = "amptv-123",
+            trackRatingKey = "555",
+            container = "ac3",
+        )
+        assertTrue(ac3Url.contains("/music/:/transcode/universal/start.ac3?"))
+        assertTrue(ac3Url.contains("audioCodec=ac3"))
+        assertTrue(ac3Url.contains("audioBitrate=640"))
+        assertTrue(ac3Url.contains("X-Plex-Token=tok-xyz"))
+
+        val tsUrl = PlexRepository.buildDolbyBitstreamUrl(
+            serverBaseUrl = "http://192.168.1.10:32400/",
+            serverToken = "tok-xyz",
+            clientId = "amptv-123",
+            trackRatingKey = "555",
+            container = "ts",
+        )
+        assertTrue(tsUrl.contains("/music/:/transcode/universal/start.ts?"))
+        assertTrue(tsUrl.contains("audioCodec=ac3"))
     }
 }

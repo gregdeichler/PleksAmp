@@ -12,7 +12,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -86,11 +85,9 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -101,6 +98,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
@@ -119,6 +117,7 @@ import com.amptv.plex.audio.DynamicPalette
 import com.amptv.plex.audio.PlaybackController
 import com.amptv.plex.audio.PlaybackProgress
 import com.amptv.plex.audio.PlaybackUiState
+import com.amptv.plex.data.local.AudioOutputMode
 import com.amptv.plex.data.local.DjMode
 import com.amptv.plex.data.local.EqPreset
 import com.amptv.plex.data.local.VisualizerMode
@@ -162,6 +161,7 @@ fun NowPlayingScreen(
     onOpenConnectModal: () -> Unit = {},
     onPlayVideoExtras: (videos: List<PlexMetadata>, startIndex: Int, artistName: String) -> Unit = { _, _, _ -> },
     hasActiveConnectOrSync: Boolean = false,
+    primaryFocusRequester: FocusRequester = remember { FocusRequester() },
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -363,9 +363,7 @@ fun NowPlayingScreen(
         }
 
         val drawerOpen = sidePanel != SidePanel.NONE
-        val playPauseFocus = remember { FocusRequester() }
-        val consoleFocus = remember { FocusRequester() }
-        val drawerGroupFocus = remember { FocusRequester() }
+        val playPauseFocus = primaryFocusRequester
         val drawerFocus = remember { FocusRequester() }
         val lyricsPillFocus = remember { FocusRequester() }
 
@@ -499,18 +497,16 @@ fun NowPlayingScreen(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
-                    .focusRequester(consoleFocus)
-                    .focusRestorer { playPauseFocus }
-                    .focusProperties {
-                        exit = { dir ->
-                            when (dir) {
-                                FocusDirection.Left -> navRailFocusRequester
-                                FocusDirection.Right -> if (drawerOpen) drawerGroupFocus else FocusRequester.Default
-                                else -> FocusRequester.Default
-                            }
+                    .onKeyEvent { ev ->
+                        if (ev.type != KeyEventType.KeyDown) return@onKeyEvent false
+                        when (ev.key) {
+                            Key.DirectionLeft -> runCatching { navRailFocusRequester.requestFocus(); true }.getOrDefault(false)
+                            Key.DirectionRight -> if (drawerOpen) {
+                                runCatching { drawerFocus.requestFocus(); true }.getOrDefault(false)
+                            } else false
+                            else -> false
                         }
-                    }
-                    .focusGroup(),
+                    },
                 verticalArrangement = Arrangement.Center,
             ) {
                 Row(
@@ -847,14 +843,13 @@ fun NowPlayingScreen(
                     modifier = Modifier
                         .width(if (sidePanel == SidePanel.LINER_NOTES) 280.dp else 272.dp)
                         .fillMaxHeight()
-                        .focusRequester(drawerGroupFocus)
-                        .focusRestorer { drawerFocus }
-                        .focusProperties {
-                            exit = { dir ->
-                                if (dir == FocusDirection.Left) consoleFocus else FocusRequester.Default
+                        .onKeyEvent { ev ->
+                            if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
+                                runCatching { playPauseFocus.requestFocus(); true }.getOrDefault(false)
+                            } else {
+                                false
                             }
-                        }
-                        .focusGroup(),
+                        },
                     shape = RoundedCornerShape(20.dp),
                     color = Color(0xB8080A10),
                     border = BorderStroke(1.dp, AmpColors.Divider),
@@ -968,8 +963,9 @@ fun NowPlayingScreen(
                             verticalArrangement = Arrangement.spacedBy(11.dp),
                         ) {
                             val sess = sessionState
+                            val outputMode = sess?.audioOutputMode ?: AudioOutputMode.PCM_DIRECT
                             val directOn = sess?.pureDirectEnabled == true
-                            val crossfadeOpt = sess?.crossfadeOption ?: com.amptv.plex.data.local.CrossfadeOption.AUTO_RAMP
+                            val crossfadeOpt = sess?.crossfadeOption ?: com.amptv.plex.data.local.CrossfadeOption.OFF
                             val preampDb = sess?.replayGainPreampDb ?: 0f
                             val bal = sess?.stereoBalance ?: 0f
                             val monoOn = sess?.monoDownmixEnabled == true
@@ -984,10 +980,18 @@ fun NowPlayingScreen(
                             Spacer(Modifier.height(4.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 AmpPillButton(
+                                    label = "Output: ${outputMode.shortLabel}",
+                                    icon = Icons.Rounded.HighQuality,
+                                    compact = true,
+                                    selected = outputMode != AudioOutputMode.PCM_DIRECT,
+                                    accentColor = accent,
+                                    onClick = { scope.launch { repository.setAudioOutputMode(outputMode.next()) } },
+                                )
+                                AmpPillButton(
                                     label = "Pure Direct: ${if (directOn) "ON" else "OFF"}",
                                     icon = Icons.Rounded.HighQuality,
                                     compact = true,
-                                    selected = directOn,
+                                    selected = directOn && outputMode == AudioOutputMode.PCM_DIRECT,
                                     accentColor = accent,
                                     onClick = { scope.launch { repository.setPureDirect(!directOn) } },
                                 )
@@ -995,7 +999,7 @@ fun NowPlayingScreen(
                                     label = "Fade: ${crossfadeOpt.label}",
                                     icon = Icons.Rounded.Tune,
                                     compact = true,
-                                    selected = crossfadeOpt != com.amptv.plex.data.local.CrossfadeOption.OFF && !directOn,
+                                    selected = crossfadeOpt != com.amptv.plex.data.local.CrossfadeOption.OFF && !directOn && outputMode == AudioOutputMode.PCM_DIRECT,
                                     accentColor = accent,
                                     onClick = { scope.launch { repository.setCrossfadeOption(crossfadeOpt.next()) } },
                                 )
@@ -1004,7 +1008,7 @@ fun NowPlayingScreen(
                                     label = "EQ: ${eqPreset.label}",
                                     icon = Icons.Rounded.Equalizer,
                                     compact = true,
-                                    selected = !directOn && eqPreset != EqPreset.FLAT,
+                                    selected = !directOn && outputMode == AudioOutputMode.PCM_DIRECT && eqPreset != EqPreset.FLAT,
                                     accentColor = accent,
                                     onClick = { scope.launch { repository.setEqPreset(nextEq) } },
                                 )

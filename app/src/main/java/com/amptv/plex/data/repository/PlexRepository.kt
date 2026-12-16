@@ -4,6 +4,7 @@ import android.util.Log
 import android.util.LruCache
 import com.amptv.plex.data.local.AmpDatabase
 import com.amptv.plex.data.local.AmpSession
+import com.amptv.plex.data.local.AudioOutputMode
 import com.amptv.plex.data.local.AuthStore
 import com.amptv.plex.data.local.CachedMediaEntity
 import com.amptv.plex.data.local.CrossfadeOption
@@ -1549,6 +1550,13 @@ class PlexRepository(
         return buildLosslessTranscodeUrl(base, token, cachedClientId, ratingKey)
     }
 
+    fun buildDolbyBitstreamUrl(track: PlexMetadata, container: String = "ac3"): String? {
+        val ratingKey = track.resolvedRatingKey.takeIf { it.isNotBlank() } ?: return null
+        val base = cachedServerUrl ?: return null
+        val token = cachedServerToken ?: return null
+        return buildDolbyBitstreamUrl(base, token, cachedClientId, ratingKey, container)
+    }
+
     suspend fun getTrackBookmark(ratingKey: String): TrackBookmarkEntity? = withContext(Dispatchers.IO) {
         if (ratingKey.isBlank()) null else runCatching { database.trackBookmarkDao().getBookmark(ratingKey) }.getOrNull()
     }
@@ -1624,6 +1632,8 @@ class PlexRepository(
     suspend fun setAmbientMode(enabled: Boolean) = authStore.setAmbientMode(enabled)
     suspend fun setVisualizerMode(mode: VisualizerMode) = authStore.setVisualizerMode(mode)
     suspend fun setPureDirect(enabled: Boolean) = authStore.setPureDirect(enabled)
+
+    suspend fun setAudioOutputMode(mode: AudioOutputMode) = authStore.setAudioOutputMode(mode)
     suspend fun setEqPreset(preset: EqPreset) = authStore.setEqPreset(preset)
     suspend fun setCustomEqBands(bandsDb: List<Float>) = authStore.setCustomEqBands(bandsDb)
     suspend fun setLanServerEnabled(enabled: Boolean) = authStore.setLanServerEnabled(enabled)
@@ -1719,6 +1729,20 @@ class PlexRepository(
             val sidEnc = URLEncoder.encode(clientId.ifBlank { "pleksamp-tv" }, "UTF-8")
             val tokEnc = URLEncoder.encode(serverToken, "UTF-8")
             return "$base/music/:/transcode/universal/start.flac?path=$pathEnc&mediaIndex=0&partIndex=0&protocol=http&audioCodec=flac&directPlay=0&directStream=0&X-Plex-Session-Identifier=$sidEnc&X-Plex-Token=$tokEnc"
+        }
+
+        fun buildDolbyBitstreamUrl(
+            serverBaseUrl: String,
+            serverToken: String,
+            clientId: String,
+            trackRatingKey: String,
+            container: String = "ac3",
+        ): String {
+            val base = serverBaseUrl.trimEnd('/')
+            val pathEnc = URLEncoder.encode("/library/metadata/$trackRatingKey", "UTF-8")
+            val sidEnc = URLEncoder.encode(clientId.ifBlank { "pleksamp-tv" }, "UTF-8")
+            val tokEnc = URLEncoder.encode(serverToken, "UTF-8")
+            return "$base/music/:/transcode/universal/start.$container?path=$pathEnc&mediaIndex=0&partIndex=0&protocol=http&audioCodec=ac3&audioBitrate=640&directPlay=0&directStream=0&X-Plex-Session-Identifier=$sidEnc&X-Plex-Token=$tokEnc"
         }
     }
 }
