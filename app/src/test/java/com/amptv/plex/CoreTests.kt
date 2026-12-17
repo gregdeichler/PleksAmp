@@ -1,7 +1,10 @@
 package com.amptv.plex
 
 import androidx.media3.common.C
+import androidx.media3.common.Format
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.exoplayer.audio.AudioOffloadSupport
 import com.amptv.plex.audio.AudioSpectrumBus
 import com.amptv.plex.audio.BiquadEqAudioProcessor
 import com.amptv.plex.audio.BookmarkPolicy
@@ -9,6 +12,7 @@ import com.amptv.plex.audio.ExternalScrobblePolicy
 import com.amptv.plex.audio.PlaybackController
 import com.amptv.plex.audio.RampParser
 import com.amptv.plex.audio.ReconnectDecision
+import com.amptv.plex.audio.SilentAnalysisAudioSink
 import com.amptv.plex.audio.StreamReconnectPolicy
 import com.amptv.plex.audio.ReplayGainAudioProcessor
 import com.amptv.plex.data.local.CrossfadeOption
@@ -49,8 +53,12 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayInputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.security.MessageDigest
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.sin
 
 class CoreTests {
 
@@ -539,5 +547,98 @@ class CoreTests {
         )
         assertTrue(tsUrl.contains("/music/:/transcode/universal/start.ts?"))
         assertTrue(tsUrl.contains("audioCodec=ac3"))
+    }
+
+    @Test
+    fun silentAnalysisAudioSink_pacesPcmAndPublishesSpectrumWithOffset() {
+        var masterPosUs = 5_000_000L
+        var masterPlaying = false
+        val sink = SilentAnalysisAudioSink(
+            masterPositionUsProvider = { masterPosUs },
+            masterPlayingProvider = { masterPlaying },
+        )
+
+        val pcm16 = Format.Builder()
+            .setSampleRate(44100)
+            .setChannelCount(2)
+            .setPcmEncoding(C.ENCODING_PCM_16BIT)
+            .build()
+        val pcm24 = Format.Builder()
+            .setSampleRate(96000)
+            .setChannelCount(2)
+            .setPcmEncoding(C.ENCODING_PCM_24BIT)
+            .build()
+        val pcm32 = Format.Builder()
+            .setSampleRate(48000)
+            .setChannelCount(2)
+            .setPcmEncoding(C.ENCODING_PCM_32BIT)
+            .build()
+        val pcmFloat = Format.Builder()
+            .setSampleRate(48000)
+            .setChannelCount(2)
+            .setPcmEncoding(C.ENCODING_PCM_FLOAT)
+            .build()
+        val ac3 = Format.Builder()
+            .setSampleMimeType(MimeTypes.AUDIO_AC3)
+            .setSampleRate(48000)
+            .setChannelCount(2)
+            .build()
+        val flac = Format.Builder()
+            .setSampleMimeType(MimeTypes.AUDIO_FLAC)
+            .setSampleRate(44100)
+            .setChannelCount(2)
+            .build()
+
+        assertTrue(sink.supportsFormat(pcm16))
+        assertTrue(sink.supportsFormat(pcm24))
+        assertTrue(sink.supportsFormat(pcm32))
+        assertTrue(sink.supportsFormat(pcmFloat))
+        assertFalse(sink.supportsFormat(ac3))
+        assertFalse(sink.supportsFormat(flac))
+        assertEquals(AudioOffloadSupport.DEFAULT_UNSUPPORTED, sink.getFormatOffloadSupport(pcm16))
+
+        sink.configure(pcm16, 0, null)
+        val streamOffsetUs = 1_000_000_000_000L
+        sink.setOutputStreamOffsetUs(streamOffsetUs)
+
+        fun makeSinePcmBuffer(): ByteBuffer {
+            val frames = 512
+            val buf = ByteBuffer.allocateDirect(frames * 2 * 2).order(ByteOrder.LITTLE_ENDIAN)
+            for (i in 0 until frames) {
+                val sample = (sin(2.0 * PI * 1000.0 * i / 44100.0) * 20000.0).toInt().toShort()
+                buf.putShort(sample)
+                buf.putShort(sample)
+            }
+            buf.flip()
+            return buf
+        }
+
+        // Paused -> refuses buffer
+        sink.play()
+        AudioSpectrumBus.reset()
+        val pausedBuf = makeSinePcmBuffer()
+        assertFalse(sink.handleBuffer(pausedBuf, streamOffsetUs + masterPosUs, 1))
+
+        // Playing, but buffer is 100ms ahead -> refuses buffer
+        masterPlaying = true
+        val aheadBuf = makeSinePcmBuffer()
+        assertFalse(sink.handleBuffer(aheadBuf, streamOffsetUs + masterPosUs + 100_000L, 1))
+
+        // Buffer is 500ms behind -> consumes buffer without publishing stale FFT
+        AudioSpectrumBus.reset()
+        val behindBuf = makeSinePcmBuffer()
+        assertTrue(sink.handleBuffer(behindBuf, streamOffsetUs + masterPosUs - 500_000L, 1))
+        assertFalse(behindBuf.hasRemaining())
+        assertEquals(0f, AudioSpectrumBus.read().energy, 0.0001f)
+
+        // In-window -> processes buffer and publishes non-zero VU & spectrum energy
+        val syncBuf = makeSinePcmBuffer()
+        assertTrue(sink.handleBuffer(syncBuf, streamOffsetUs + masterPosUs, 1))
+        assertFalse(syncBuf.hasRemaining())
+        val visual = AudioSpectrumBus.read()
+        assertTrue("Expected leftVu > 0", visual.leftVu > 0.01f)
+        assertTrue("Expected rightVu > 0", visual.rightVu > 0.01f)
+        assertTrue("Expected energy > 0", visual.energy > 0.01f)
+        sink.release()
     }
 }

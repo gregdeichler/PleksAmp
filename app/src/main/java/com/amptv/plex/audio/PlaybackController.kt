@@ -796,6 +796,7 @@ class PlaybackController(
         if (key.isNotBlank()) trackStages[key] = targetStage
 
         val artUrl = repository.buildThumbUrl(track.bestThumb, 720)
+        val directUrl = repository.buildStreamUrl(track)
         val extras = Bundle().apply {
             putString(AmpPlaybackService.EXTRA_RATING_KEY, track.ratingKey)
             putString(AmpPlaybackService.EXTRA_KEY, track.key)
@@ -804,6 +805,9 @@ class PlaybackController(
             track.audioStream?.gain?.toFloatOrNull()?.let { putFloat(AmpPlaybackService.EXTRA_GAIN_DB, it) }
             track.audioStream?.peak?.toFloatOrNull()?.let { putFloat(AmpPlaybackService.EXTRA_PEAK, it) }
             putBoolean(AmpPlaybackService.EXTRA_LOUDNESS_ENABLED, loudnessEnabled)
+            if (!directUrl.isNullOrBlank()) {
+                putString(AmpPlaybackService.EXTRA_DIRECT_URI, directUrl)
+            }
         }
         val metadata = MediaMetadata.Builder()
             .setTitle(track.title)

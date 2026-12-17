@@ -42,6 +42,7 @@ class AmpPlaybackService : MediaSessionService() {
 
     private var mediaSession: MediaSession? = null
     private lateinit var player: ExoPlayer
+    private lateinit var offloadVisualizerEngine: OffloadVisualizerEngine
     private val eqProcessor = BiquadEqAudioProcessor()
     private val replayGainProcessor = ReplayGainAudioProcessor()
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -108,9 +109,17 @@ class AmpPlaybackService : MediaSessionService() {
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
 
+        offloadVisualizerEngine = OffloadVisualizerEngine(
+            context = this,
+            mediaSourceFactory = mediaSourceFactory,
+            mainPlayer = player,
+            scope = serviceScope,
+        )
+
         player.addListener(object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 applyReplayGainFor(mediaItem)
+                offloadVisualizerEngine.onMainPlayerMediaChanged()
             }
 
             override fun onTracksChanged(tracks: Tracks) {
@@ -119,6 +128,24 @@ class AmpPlaybackService : MediaSessionService() {
 
             override fun onTimelineChanged(timeline: Timeline, reason: Int) {
                 applyReplayGainFor(player.currentMediaItem)
+            }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                offloadVisualizerEngine.onMainPlayerStateChanged()
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                offloadVisualizerEngine.onMainPlayerStateChanged()
+            }
+
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int,
+            ) {
+                if (reason == Player.DISCONTINUITY_REASON_SEEK || reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT) {
+                    offloadVisualizerEngine.onMainPlayerSeek(newPosition.positionMs)
+                }
             }
         })
 
@@ -215,11 +242,10 @@ class AmpPlaybackService : MediaSessionService() {
                 audioOutputMode = session.audioOutputMode
                 val nonPcm = audioOutputMode != AudioOutputMode.PCM_DIRECT
                 val effectiveBypass = pureDirectSettingEnabled || nonPcm
-                val vizCapture = !nonPcm && (
-                    session.visualizerMode == VisualizerMode.VU_METERS ||
-                        session.visualizerMode == VisualizerMode.SPECTRUM ||
-                        session.visualizerMode == VisualizerMode.WAVEFORM
-                    )
+                val wantVisualizers = session.visualizerMode == VisualizerMode.VU_METERS ||
+                    session.visualizerMode == VisualizerMode.SPECTRUM ||
+                    session.visualizerMode == VisualizerMode.WAVEFORM
+                val vizCapture = !nonPcm && wantVisualizers
                 replayGainProcessor.enabled = loudnessSettingEnabled && !effectiveBypass
                 replayGainProcessor.forceOffloadBypass = nonPcm
                 replayGainProcessor.pureDirectBypass = effectiveBypass
@@ -230,8 +256,9 @@ class AmpPlaybackService : MediaSessionService() {
                 eqProcessor.bypass = effectiveBypass
                 eqProcessor.lateNightDrc = session.eqPreset.lateNightDrc
                 eqProcessor.setBands(session.activeEqBandsDb)
+                offloadVisualizerEngine.setActive(nonPcm && wantVisualizers)
                 if (effectiveBypass) {
-                    if (nonPcm || !vizCapture) {
+                    if (!wantVisualizers) {
                         AudioSpectrumBus.reset()
                     }
                     val params = player.playbackParameters
@@ -296,6 +323,9 @@ class AmpPlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         serviceScope.cancel()
+        if (::offloadVisualizerEngine.isInitialized) {
+            offloadVisualizerEngine.release()
+        }
         mediaSession?.run {
             player.release()
             release()
@@ -312,5 +342,6 @@ class AmpPlaybackService : MediaSessionService() {
         const val EXTRA_GAIN_DB = "gain_db"
         const val EXTRA_PEAK = "peak"
         const val EXTRA_LOUDNESS_ENABLED = "loudness_enabled"
+        const val EXTRA_DIRECT_URI = "direct_uri"
     }
 }
