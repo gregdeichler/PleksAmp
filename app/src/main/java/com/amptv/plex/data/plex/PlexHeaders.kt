@@ -6,12 +6,18 @@ import okhttp3.Response
 
 object PlexHeaders {
     const val PRODUCT = "PleksAmp"
-    const val VERSION = "3.2.5"
+    const val VERSION = "3.2.6"
     const val PLATFORM = "Android TV"
     val DEVICE_NAME: String = "${Build.MANUFACTURER} ${Build.MODEL}".trim().ifBlank { "Google TV" }
 
-    fun asMap(clientId: String, token: String? = null): Map<String, String> = buildMap {
-        put("Accept", "application/json")
+    fun asMap(
+        clientId: String,
+        token: String? = null,
+        includeJsonAccept: Boolean = true,
+    ): Map<String, String> = buildMap {
+        if (includeJsonAccept) {
+            put("Accept", "application/json")
+        }
         put("X-Plex-Product", PRODUCT)
         put("X-Plex-Version", VERSION)
         put("X-Plex-Client-Identifier", clientId)
@@ -28,11 +34,12 @@ object PlexHeaders {
 class PlexHeaderInterceptor(
     private val clientIdProvider: () -> String,
     private val tokenProvider: () -> String?,
+    private val includeJsonAccept: Boolean = true,
 ) : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response {
         val original = chain.request()
         val builder = original.newBuilder()
-        PlexHeaders.asMap(clientIdProvider(), tokenProvider()).forEach { (key, value) ->
+        PlexHeaders.asMap(clientIdProvider(), tokenProvider(), includeJsonAccept).forEach { (key, value) ->
             if (original.header(key) == null) {
                 builder.header(key, value)
             }

@@ -22,6 +22,7 @@ import com.amptv.plex.data.plex.LrcParser
 import com.amptv.plex.data.plex.LyricLine
 import com.amptv.plex.data.plex.PlexConnection
 import com.amptv.plex.data.plex.PlexHeaderInterceptor
+import com.amptv.plex.data.plex.PlexHeaders
 import com.amptv.plex.data.plex.PlexHomeUser
 import com.amptv.plex.data.plex.PlexHub
 import com.amptv.plex.data.plex.PlexMetadata
@@ -64,6 +65,16 @@ data class PagedMediaResult(
     val items: List<PlexMetadata>,
     val totalSize: Int,
 )
+
+enum class DolbyStreamFormat(
+    val extension: String,
+    val protocol: String,
+    val container: String,
+) {
+    HLS_TS("m3u8", "hls", "mpegts"),
+    HTTP_MKV("mkv", "http", "mkv"),
+    HTTP_AC3("ac3", "http", "ac3"),
+}
 
 data class LibraryTabSnapshot(
     val items: List<PlexMetadata>,
@@ -1543,18 +1554,22 @@ class PlexRepository(
         return "$base$partKey?X-Plex-Token=$token"
     }
 
-    fun buildLosslessTranscodeUrl(track: PlexMetadata): String? {
+    fun buildLosslessTranscodeUrl(track: PlexMetadata, offsetSeconds: Int = 0): String? {
         val ratingKey = track.resolvedRatingKey.takeIf { it.isNotBlank() } ?: return null
         val base = cachedServerUrl ?: return null
         val token = cachedServerToken ?: return null
-        return buildLosslessTranscodeUrl(base, token, cachedClientId, ratingKey)
+        return buildLosslessTranscodeUrl(base, token, cachedClientId, ratingKey, offsetSeconds)
     }
 
-    fun buildDolbyBitstreamUrl(track: PlexMetadata, container: String = "ac3"): String? {
+    fun buildDolbyBitstreamUrl(
+        track: PlexMetadata,
+        format: DolbyStreamFormat = DolbyStreamFormat.HLS_TS,
+        offsetSeconds: Int = 0,
+    ): String? {
         val ratingKey = track.resolvedRatingKey.takeIf { it.isNotBlank() } ?: return null
         val base = cachedServerUrl ?: return null
         val token = cachedServerToken ?: return null
-        return buildDolbyBitstreamUrl(base, token, cachedClientId, ratingKey, container)
+        return buildDolbyBitstreamUrl(base, token, cachedClientId, ratingKey, format, offsetSeconds)
     }
 
     suspend fun getTrackBookmark(ratingKey: String): TrackBookmarkEntity? = withContext(Dispatchers.IO) {
@@ -1723,12 +1738,23 @@ class PlexRepository(
             serverToken: String,
             clientId: String,
             trackRatingKey: String,
+            offsetSeconds: Int = 0,
         ): String {
             val base = serverBaseUrl.trimEnd('/')
+            val cleanCid = clientId.ifBlank { "pleksamp-tv" }
             val pathEnc = URLEncoder.encode("/library/metadata/$trackRatingKey", "UTF-8")
-            val sidEnc = URLEncoder.encode(clientId.ifBlank { "pleksamp-tv" }, "UTF-8")
+            val cidEnc = URLEncoder.encode(cleanCid, "UTF-8")
+            val sidEnc = URLEncoder.encode("$cleanCid-$trackRatingKey", "UTF-8")
+            val prodEnc = URLEncoder.encode(PlexHeaders.PRODUCT, "UTF-8")
+            val platEnc = URLEncoder.encode(PlexHeaders.PLATFORM, "UTF-8")
+            val devEnc = URLEncoder.encode(PlexHeaders.DEVICE_NAME, "UTF-8")
+            val profileExtraEnc = URLEncoder.encode(
+                "add-transcode-target(type=musicProfile&context=streaming&protocol=http&container=flac&audioCodec=flac)",
+                "UTF-8",
+            )
             val tokEnc = URLEncoder.encode(serverToken, "UTF-8")
-            return "$base/music/:/transcode/universal/start.flac?path=$pathEnc&mediaIndex=0&partIndex=0&protocol=http&audioCodec=flac&directPlay=0&directStream=0&X-Plex-Session-Identifier=$sidEnc&X-Plex-Token=$tokEnc"
+            val offsetPart = if (offsetSeconds > 0) "&offset=$offsetSeconds" else ""
+            return "$base/music/:/transcode/universal/start.flac?path=$pathEnc&mediaIndex=0&partIndex=0&protocol=http&hasMDE=1&directPlay=0&directStream=0&audioCodec=flac$offsetPart&session=$sidEnc&X-Plex-Session-Identifier=$sidEnc&X-Plex-Client-Identifier=$cidEnc&X-Plex-Product=$prodEnc&X-Plex-Platform=$platEnc&X-Plex-Device=$devEnc&X-Plex-Client-Profile-Extra=$profileExtraEnc&X-Plex-Token=$tokEnc"
         }
 
         fun buildDolbyBitstreamUrl(
@@ -1736,13 +1762,28 @@ class PlexRepository(
             serverToken: String,
             clientId: String,
             trackRatingKey: String,
-            container: String = "ac3",
+            format: DolbyStreamFormat = DolbyStreamFormat.HLS_TS,
+            offsetSeconds: Int = 0,
         ): String {
             val base = serverBaseUrl.trimEnd('/')
+            val cleanCid = clientId.ifBlank { "pleksamp-tv" }
             val pathEnc = URLEncoder.encode("/library/metadata/$trackRatingKey", "UTF-8")
-            val sidEnc = URLEncoder.encode(clientId.ifBlank { "pleksamp-tv" }, "UTF-8")
+            val cidEnc = URLEncoder.encode(cleanCid, "UTF-8")
+            val sidEnc = URLEncoder.encode("$cleanCid-$trackRatingKey", "UTF-8")
+            val prodEnc = URLEncoder.encode(PlexHeaders.PRODUCT, "UTF-8")
+            val platEnc = URLEncoder.encode(PlexHeaders.PLATFORM, "UTF-8")
+            val devEnc = URLEncoder.encode(PlexHeaders.DEVICE_NAME, "UTF-8")
+            val profileExtra = "add-transcode-target(type=musicProfile&context=streaming&protocol=${format.protocol}&container=${format.container}&audioCodec=ac3)" +
+                "+add-limitation(scope=musicCodec&scopeName=ac3&type=lowerBound&name=audio.samplingRate&value=48000)" +
+                "+add-limitation(scope=musicCodec&scopeName=ac3&type=upperBound&name=audio.samplingRate&value=48000)"
+            val profileExtraEnc = URLEncoder.encode(profileExtra, "UTF-8")
             val tokEnc = URLEncoder.encode(serverToken, "UTF-8")
-            return "$base/music/:/transcode/universal/start.$container?path=$pathEnc&mediaIndex=0&partIndex=0&protocol=http&audioCodec=ac3&audioBitrate=640&directPlay=0&directStream=0&X-Plex-Session-Identifier=$sidEnc&X-Plex-Token=$tokEnc"
+            val seekPart = when {
+                format == DolbyStreamFormat.HLS_TS -> "&fastSeek=1"
+                offsetSeconds > 0 -> "&offset=$offsetSeconds"
+                else -> ""
+            }
+            return "$base/music/:/transcode/universal/start.${format.extension}?path=$pathEnc&mediaIndex=0&partIndex=0&protocol=${format.protocol}&hasMDE=1&directPlay=0&directStream=0&audioCodec=ac3&musicBitrate=640&audioBitrate=640&audioSampleRate=48000&maxAudioChannels=6$seekPart&session=$sidEnc&X-Plex-Session-Identifier=$sidEnc&X-Plex-Client-Identifier=$cidEnc&X-Plex-Product=$prodEnc&X-Plex-Platform=$platEnc&X-Plex-Device=$devEnc&X-Plex-Client-Profile-Extra=$profileExtraEnc&X-Plex-Token=$tokEnc"
         }
     }
 }

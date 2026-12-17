@@ -19,11 +19,14 @@ import com.amptv.plex.data.local.CrossfadeOption
 import com.amptv.plex.data.local.EqPreset
 import com.amptv.plex.data.local.PlayHistoryEntity
 import com.amptv.plex.data.plex.LrcParser
+import com.amptv.plex.data.plex.PlexHeaderInterceptor
+import com.amptv.plex.data.plex.PlexHeaders
 import com.amptv.plex.data.plex.PlexMedia
 import com.amptv.plex.data.plex.PlexMetadata
 import com.amptv.plex.data.plex.PlexPart
 import com.amptv.plex.data.plex.PlexStream
 import com.amptv.plex.data.plex.PlexTag
+import com.amptv.plex.data.repository.DolbyStreamFormat
 import com.amptv.plex.data.repository.PlexRepository
 import com.amptv.plex.discovery.ArtistMixBuilder
 import com.amptv.plex.discovery.ReplayStatsEngine
@@ -45,7 +48,14 @@ import com.amptv.plex.ui.screens.VoiceCommandParser
 import com.amptv.plex.update.GitHubReleaseAsset
 import com.amptv.plex.update.GitHubUpdateManager
 import com.amptv.plex.update.SemVer
+import okhttp3.Connection
+import okhttp3.Interceptor
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -136,9 +146,65 @@ class CoreTests {
         )
         assertTrue(url.startsWith("http://192.168.1.10:32400/music/:/transcode/universal/start.flac?"))
         assertTrue(url.contains("audioCodec=flac"))
+        assertTrue(url.contains("hasMDE=1"))
         assertTrue(url.contains("directPlay=0"))
-        assertTrue(url.contains("98765"))
+        assertTrue(url.contains("X-Plex-Client-Profile-Extra="))
+        assertTrue(url.contains("X-Plex-Session-Identifier=amptv-123-98765"))
+        assertTrue(url.contains("X-Plex-Client-Identifier=amptv-123"))
         assertTrue(url.contains("X-Plex-Token=secret-token"))
+
+        val seekUrl = PlexRepository.buildLosslessTranscodeUrl(
+            serverBaseUrl = "http://192.168.1.10:32400/",
+            serverToken = "secret-token",
+            clientId = "amptv-123",
+            trackRatingKey = "98765",
+            offsetSeconds = 72,
+        )
+        assertTrue(seekUrl.contains("&offset=72"))
+    }
+
+    @Test
+    fun plexHeaderInterceptor_omitsJsonAcceptForAudioStreams() {
+        val streamMap = PlexHeaders.asMap("cid-99", "tok-88", includeJsonAccept = false)
+        assertNull(streamMap["Accept"])
+        assertEquals("cid-99", streamMap["X-Plex-Client-Identifier"])
+        assertEquals("tok-88", streamMap["X-Plex-Token"])
+        assertEquals(PlexHeaders.PRODUCT, streamMap["X-Plex-Product"])
+        assertEquals(PlexHeaders.PLATFORM, streamMap["X-Plex-Platform"])
+
+        val interceptor = PlexHeaderInterceptor(
+            clientIdProvider = { "cid-99" },
+            tokenProvider = { "tok-88" },
+            includeJsonAccept = false,
+        )
+        var capturedRequest: Request? = null
+        val fakeChain = object : Interceptor.Chain {
+            private val initial = Request.Builder().url("http://192.168.1.10:32400/music/:/transcode/universal/start.m3u8").build()
+            override fun request(): Request = initial
+            override fun proceed(request: Request): Response {
+                capturedRequest = request
+                return Response.Builder()
+                    .request(request)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(ByteArray(0).toResponseBody(null))
+                    .build()
+            }
+            override fun connection(): Connection? = null
+            override fun call(): okhttp3.Call = throw UnsupportedOperationException()
+            override fun connectTimeoutMillis(): Int = 1000
+            override fun withConnectTimeout(timeout: Int, unit: java.util.concurrent.TimeUnit): Interceptor.Chain = this
+            override fun readTimeoutMillis(): Int = 1000
+            override fun withReadTimeout(timeout: Int, unit: java.util.concurrent.TimeUnit): Interceptor.Chain = this
+            override fun writeTimeoutMillis(): Int = 1000
+            override fun withWriteTimeout(timeout: Int, unit: java.util.concurrent.TimeUnit): Interceptor.Chain = this
+        }
+        interceptor.intercept(fakeChain)
+        assertNotNull(capturedRequest)
+        assertNull(capturedRequest!!.header("Accept"))
+        assertEquals("cid-99", capturedRequest!!.header("X-Plex-Client-Identifier"))
+        assertEquals("tok-88", capturedRequest!!.header("X-Plex-Token"))
     }
 
     @Test
@@ -465,88 +531,134 @@ class CoreTests {
     }
 
     @Test
-    fun audioProcessors_deactivateCompletelyInPureDirectAndFlatMode() {
+    fun audioProcessors_stayLiveInPcmWithBitExactBypassAndDeactivateInOffload() {
         val fmt = AudioProcessor.AudioFormat(44100, 2, C.ENCODING_PCM_16BIT)
 
+        fun makeStereoTestBuffer(frames: Int = 256): ByteBuffer {
+            val buf = ByteBuffer.allocateDirect(frames * 4).order(ByteOrder.LITTLE_ENDIAN)
+            for (i in 0 until frames) {
+                val l = (sin(2.0 * PI * 1000.0 * i / 44100.0) * 14000.0).toInt().toShort()
+                val r = (sin(2.0 * PI * 440.0 * i / 44100.0) * 8000.0).toInt().toShort()
+                buf.putShort(l)
+                buf.putShort(r)
+            }
+            buf.flip()
+            return buf
+        }
+
+        fun drainBytes(proc: AudioProcessor): ByteArray {
+            val out = proc.output
+            val arr = ByteArray(out.remaining())
+            out.get(arr)
+            return arr
+        }
+
         val eq = BiquadEqAudioProcessor()
+        // In offload / Dolby mode -> deactivates completely
+        eq.forceOffloadBypass = true
+        assertEquals(AudioProcessor.AudioFormat.NOT_SET, eq.configure(fmt))
+        assertFalse(eq.isActive)
+
+        // In PCM Pure Direct -> stays configured (isActive == true) with bit-exact copy
+        eq.forceOffloadBypass = false
         eq.bypass = true
-        assertEquals(AudioProcessor.AudioFormat.NOT_SET, eq.configure(fmt))
-        assertFalse(eq.isActive)
-
-        eq.bypass = false
-        eq.lateNightDrc = false
-        eq.setBands(List(10) { 0f })
-        assertEquals(AudioProcessor.AudioFormat.NOT_SET, eq.configure(fmt))
-        assertFalse(eq.isActive)
-
-        val boosted = List(10) { if (it == 0) 4.0f else 0f }
-        eq.setBands(boosted)
         assertEquals(fmt, eq.configure(fmt))
         assertTrue(eq.isActive)
+        val input1 = makeStereoTestBuffer()
+        val expected1 = ByteArray(input1.remaining()).also { input1.slice().get(it) }
+        eq.queueInput(input1)
+        assertArrayEquals(expected1, drainBytes(eq))
+
+        // Mid-stream: turn Pure Direct OFF and boost 1 kHz +6 dB WITHOUT re-calling configure()
+        eq.bypass = false
+        eq.setBands(List(10) { if (it == 5) 6.0f else 0f })
+        val input2 = makeStereoTestBuffer()
+        val orig2 = ByteArray(input2.remaining()).also { input2.slice().get(it) }
+        eq.queueInput(input2)
+        assertFalse("EQ boost should take effect immediately without configure()", orig2.contentEquals(drainBytes(eq)))
+
+        // Return to Pure Direct bypass -> immediately restores bit-exact output & clears filter delay state
+        eq.bypass = true
+        val input3 = makeStereoTestBuffer()
+        val expected3 = ByteArray(input3.remaining()).also { input3.slice().get(it) }
+        eq.queueInput(input3)
+        assertArrayEquals(expected3, drainBytes(eq))
 
         val rg = ReplayGainAudioProcessor()
-        // Force offload / Dolby bitstream always disables all processors
+        // In offload / Dolby mode -> deactivates completely
         rg.forceOffloadBypass = true
         rg.pureDirectBypass = true
-        rg.enabled = true
+        rg.setLoudnessEnabled(true)
         rg.visualizerCaptureEnabled = true
         assertEquals(AudioProcessor.AudioFormat.NOT_SET, rg.configure(fmt))
         assertFalse(rg.isActive)
 
-        // In PCM Pure Direct with VU/Spectrum/Soundwave active, processor stays active as read-only tap
+        // In PCM Pure Direct -> stays active, bit-exact when visualizer capture is OFF
         rg.forceOffloadBypass = false
         rg.pureDirectBypass = true
-        rg.visualizerCaptureEnabled = true
+        rg.visualizerCaptureEnabled = false
         assertEquals(fmt, rg.configure(fmt))
         assertTrue(rg.isActive)
+        val rgIn1 = makeStereoTestBuffer()
+        val rgExp1 = ByteArray(rgIn1.remaining()).also { rgIn1.slice().get(it) }
+        rg.queueInput(rgIn1)
+        assertArrayEquals(rgExp1, drainBytes(rg))
 
-        // In PCM Pure Direct with Vinyl/Gallery visualizer (capture off), processor deactivates completely
-        rg.visualizerCaptureEnabled = false
-        assertEquals(AudioProcessor.AudioFormat.NOT_SET, rg.configure(fmt))
-        assertFalse(rg.isActive)
-
+        // Mid-stream: disable Pure Direct, enable Loudness + balance + mono WITHOUT re-calling configure()
         rg.pureDirectBypass = false
-        rg.enabled = false
-        rg.visualizerCaptureEnabled = false
-        rg.setPreampDb(0f)
-        rg.setBalance(0f)
-        rg.monoDownmix = false
-        assertEquals(AudioProcessor.AudioFormat.NOT_SET, rg.configure(fmt))
-        assertFalse(rg.isActive)
-
-        rg.enabled = true
-        assertEquals(fmt, rg.configure(fmt))
-        assertTrue(rg.isActive)
-
-        rg.enabled = false
-        rg.visualizerCaptureEnabled = true
-        assertEquals(fmt, rg.configure(fmt))
-        assertTrue(rg.isActive)
+        rg.setLoudnessEnabled(true)
+        rg.setTrackLoudness(-6.0f, 0.9f)
+        rg.setBalance(-0.6f)
+        rg.monoDownmix = true
+        val rgIn2 = makeStereoTestBuffer(frames = 512)
+        val rgOrig2 = ByteArray(rgIn2.remaining()).also { rgIn2.slice().get(it) }
+        rg.queueInput(rgIn2)
+        assertFalse("ReplayGain/Balance/Mono must take effect immediately without configure()", rgOrig2.contentEquals(drainBytes(rg)))
     }
 
     @Test
-    fun buildDolbyBitstreamUrl_containsAc3CodecAndHighBitrate() {
-        val ac3Url = PlexRepository.buildDolbyBitstreamUrl(
+    fun buildDolbyBitstreamUrl_contains48kHzAc3ProfileAndSessionPerTrack() {
+        val hlsUrl = PlexRepository.buildDolbyBitstreamUrl(
             serverBaseUrl = "http://192.168.1.10:32400/",
             serverToken = "tok-xyz",
             clientId = "amptv-123",
             trackRatingKey = "555",
-            container = "ac3",
+            format = DolbyStreamFormat.HLS_TS,
         )
-        assertTrue(ac3Url.contains("/music/:/transcode/universal/start.ac3?"))
-        assertTrue(ac3Url.contains("audioCodec=ac3"))
-        assertTrue(ac3Url.contains("audioBitrate=640"))
-        assertTrue(ac3Url.contains("X-Plex-Token=tok-xyz"))
+        assertTrue(hlsUrl.contains("/music/:/transcode/universal/start.m3u8?"))
+        assertTrue(hlsUrl.contains("protocol=hls"))
+        assertTrue(hlsUrl.contains("fastSeek=1"))
+        assertTrue(hlsUrl.contains("hasMDE=1"))
+        assertTrue(hlsUrl.contains("audioCodec=ac3"))
+        assertTrue(hlsUrl.contains("musicBitrate=640"))
+        assertTrue(hlsUrl.contains("audioBitrate=640"))
+        assertTrue(hlsUrl.contains("audioSampleRate=48000"))
+        assertTrue(hlsUrl.contains("X-Plex-Client-Profile-Extra="))
+        assertTrue(hlsUrl.contains("X-Plex-Session-Identifier=amptv-123-555"))
+        assertTrue(hlsUrl.contains("X-Plex-Token=tok-xyz"))
 
-        val tsUrl = PlexRepository.buildDolbyBitstreamUrl(
+        val mkvUrl = PlexRepository.buildDolbyBitstreamUrl(
             serverBaseUrl = "http://192.168.1.10:32400/",
             serverToken = "tok-xyz",
             clientId = "amptv-123",
             trackRatingKey = "555",
-            container = "ts",
+            format = DolbyStreamFormat.HTTP_MKV,
+            offsetSeconds = 45,
         )
-        assertTrue(tsUrl.contains("/music/:/transcode/universal/start.ts?"))
-        assertTrue(tsUrl.contains("audioCodec=ac3"))
+        assertTrue(mkvUrl.contains("/music/:/transcode/universal/start.mkv?"))
+        assertTrue(mkvUrl.contains("protocol=http"))
+        assertTrue(mkvUrl.contains("offset=45"))
+        assertTrue(mkvUrl.contains("audioCodec=ac3"))
+
+        val rawAc3Url = PlexRepository.buildDolbyBitstreamUrl(
+            serverBaseUrl = "http://192.168.1.10:32400/",
+            serverToken = "tok-xyz",
+            clientId = "amptv-123",
+            trackRatingKey = "555",
+            format = DolbyStreamFormat.HTTP_AC3,
+        )
+        assertTrue(rawAc3Url.contains("/music/:/transcode/universal/start.ac3?"))
+        assertTrue(rawAc3Url.contains("audioSampleRate=48000"))
     }
 
     @Test

@@ -28,10 +28,10 @@ import kotlin.math.sqrt
 class ReplayGainAudioProcessor : BaseAudioProcessor() {
 
     @Volatile
-    var enabled: Boolean = true
+    var enabled: Boolean = false
 
     @Volatile
-    var pureDirectBypass: Boolean = false
+    var pureDirectBypass: Boolean = true
 
     @Volatile
     var monoDownmix: Boolean = false
@@ -69,6 +69,7 @@ class ReplayGainAudioProcessor : BaseAudioProcessor() {
     private var gainRampPerFrame: Float = 0.001f
 
     private val frameScratch = FloatArray(MAX_CHANNELS)
+    private var extraChannelScratch = FloatArray(MAX_CHANNELS)
 
     private var inputEncoding: Int = C.ENCODING_PCM_16BIT
     private var channelCount: Int = 2
@@ -112,6 +113,13 @@ class ReplayGainAudioProcessor : BaseAudioProcessor() {
         }
     }
 
+    fun setLoudnessEnabled(value: Boolean) {
+        if (enabled != value) {
+            enabled = value
+            recomputeTargetGain()
+        }
+    }
+
     fun setTrackLoudness(gainDb: Float?, peak: Float?) {
         trackGainDb = gainDb
         trackPeak = peak
@@ -143,15 +151,7 @@ class ReplayGainAudioProcessor : BaseAudioProcessor() {
         )
     }
 
-    fun shouldBypassCompletely(): Boolean {
-        if (forceOffloadBypass) return true
-        if (pureDirectBypass) return !visualizerCaptureEnabled
-        return !enabled &&
-            abs(preampDb) <= 0.01f &&
-            abs(balance) <= 0.001f &&
-            !monoDownmix &&
-            !visualizerCaptureEnabled
-    }
+    fun shouldBypassCompletely(): Boolean = forceOffloadBypass
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
         val supported = inputAudioFormat.encoding == C.ENCODING_PCM_16BIT ||
@@ -163,9 +163,13 @@ class ReplayGainAudioProcessor : BaseAudioProcessor() {
         }
         inputEncoding = inputAudioFormat.encoding
         channelCount = inputAudioFormat.channelCount.coerceAtLeast(1)
+        if (channelCount > MAX_CHANNELS && (channelCount - MAX_CHANNELS) > extraChannelScratch.size) {
+            extraChannelScratch = FloatArray(channelCount - MAX_CHANNELS)
+        }
         sampleRate = inputAudioFormat.sampleRate.coerceAtLeast(8000)
         gainRampPerFrame = (1f / (0.040f * sampleRate)).coerceIn(0.00005f, 0.01f)
         recomputeBinBounds(sampleRate)
+        recomputeTargetGain()
         return inputAudioFormat
     }
 
@@ -262,9 +266,9 @@ class ReplayGainAudioProcessor : BaseAudioProcessor() {
                 for (ch in 0 until activeCh) {
                     frameScratch[ch] = readNormalizedSample(inputBuffer)
                 }
-                for (ch in activeCh until channelCount) {
-                    // Discard/skip >8ch edge case read cleanly
-                    readNormalizedSample(inputBuffer)
+                val extraChannels = (channelCount - activeCh).coerceAtLeast(0)
+                for (e in 0 until extraChannels) {
+                    extraChannelScratch[e] = readNormalizedSample(inputBuffer)
                 }
 
                 if (doMono) {
@@ -290,6 +294,9 @@ class ReplayGainAudioProcessor : BaseAudioProcessor() {
                     val outNorm = softLimit(frameScratch[ch] * g * pan)
                     frameScratch[ch] = outNorm
                     writeNormalizedSample(outputBuffer, outNorm)
+                }
+                for (e in 0 until extraChannels) {
+                    writeNormalizedSample(outputBuffer, extraChannelScratch[e])
                 }
 
                 if (captureViz) {
@@ -460,9 +467,15 @@ class ReplayGainAudioProcessor : BaseAudioProcessor() {
     }
 
     override fun onFlush() {
-        currentGain = targetLinearGain
-        currentLeftPan = targetLeftPan
-        currentRightPan = targetRightPan
+        if (pureDirectBypass || forceOffloadBypass) {
+            currentGain = 1.0f
+            currentLeftPan = 1.0f
+            currentRightPan = 1.0f
+        } else {
+            currentGain = targetLinearGain
+            currentLeftPan = targetLeftPan
+            currentRightPan = targetRightPan
+        }
         AudioSpectrumBus.reset()
     }
 

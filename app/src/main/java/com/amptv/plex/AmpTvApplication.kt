@@ -9,6 +9,7 @@ import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import com.amptv.plex.audio.PlaybackController
 import com.amptv.plex.data.local.AmpDatabase
 import com.amptv.plex.data.local.AuthStore
+import com.amptv.plex.data.plex.PlexHeaderInterceptor
 import com.amptv.plex.data.repository.PlexRepository
 import com.amptv.plex.discovery.ArtistMixBuilder
 import com.amptv.plex.discovery.ReplayStatsEngine
@@ -93,6 +94,18 @@ class AmpTvApplication : Application() {
         streamOkHttpClient = OkHttpClient.Builder()
             .dispatcher(streamDispatcher)
             .connectionPool(ConnectionPool(4, 30, TimeUnit.SECONDS))
+            .addInterceptor(
+                PlexHeaderInterceptor(
+                    clientIdProvider = {
+                        if (::repository.isInitialized) repository.currentClientId().ifBlank { "pleksamp-tv" }
+                        else "pleksamp-tv"
+                    },
+                    tokenProvider = {
+                        if (::repository.isInitialized) repository.currentServerToken() else null
+                    },
+                    includeJsonAccept = false,
+                )
+            )
             .retryOnConnectionFailure(true)
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)

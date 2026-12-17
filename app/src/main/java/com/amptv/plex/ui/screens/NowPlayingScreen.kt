@@ -536,15 +536,30 @@ fun NowPlayingScreen(
                             color = if (badgeFocused) accent else accent.copy(alpha = 0.22f),
                             border = BorderStroke(if (badgeFocused) 1.5.dp else 1.dp, if (badgeFocused) accent else accent.copy(alpha = 0.65f)),
                         ) {
+                            val outMode = sessionState?.audioOutputMode ?: AudioOutputMode.PCM_DIRECT
+                            val pureOn = sessionState?.pureDirectEnabled == true
+                            val anyDspOn = !pureOn && outMode == AudioOutputMode.PCM_DIRECT && (
+                                (sessionState?.eqPreset ?: EqPreset.FLAT) != EqPreset.FLAT ||
+                                    sessionState?.loudnessLevelingEnabled == true ||
+                                    kotlin.math.abs(sessionState?.replayGainPreampDb ?: 0f) > 0.05f ||
+                                    kotlin.math.abs(sessionState?.stereoBalance ?: 0f) > 0.05f ||
+                                    sessionState?.monoDownmixEnabled == true
+                                )
+                            val badgePrefix = when {
+                                outMode == AudioOutputMode.DOLBY_BITSTREAM && telemetry.isActualBitstream -> "DOLBY AC-3"
+                                outMode == AudioOutputMode.DOLBY_BITSTREAM && telemetry.audioTrackEncoding != 0 -> "PCM FALLBACK"
+                                outMode == AudioOutputMode.DOLBY_BITSTREAM -> "DOLBY"
+                                outMode == AudioOutputMode.HW_OFFLOAD && telemetry.isActualOffload -> "HW OFFLOAD"
+                                outMode == AudioOutputMode.HW_OFFLOAD -> "PCM"
+                                pureOn -> "PURE DIRECT"
+                                anyDspOn -> "DSP"
+                                else -> "PCM"
+                            }
                             Text(
                                 text = if (drawerOpen) {
                                     playbackState.audioBadge
                                 } else {
-                                    buildString {
-                                        if (sessionState?.pureDirectEnabled == true) append("PURE DIRECT • ")
-                                        append(playbackState.audioBadge)
-                                        append(" • DSP")
-                                    }
+                                    "$badgePrefix • ${playbackState.audioBadge}"
                                 },
                                 style = MaterialTheme.typography.labelMedium,
                                 color = if (badgeFocused) Color(0xFF101012) else AmpColors.TextPrimary,
@@ -972,18 +987,63 @@ fun NowPlayingScreen(
                         ) {
                             val sess = sessionState
                             val outputMode = sess?.audioOutputMode ?: AudioOutputMode.PCM_DIRECT
+                            val nonPcm = outputMode != AudioOutputMode.PCM_DIRECT
                             val directOn = sess?.pureDirectEnabled == true
+                            val dspBypassed = directOn || nonPcm
                             val crossfadeOpt = sess?.crossfadeOption ?: com.amptv.plex.data.local.CrossfadeOption.OFF
                             val preampDb = sess?.replayGainPreampDb ?: 0f
                             val bal = sess?.stereoBalance ?: 0f
                             val monoOn = sess?.monoDownmixEnabled == true
                             val eqPreset = sess?.eqPreset ?: EqPreset.FLAT
 
+                            fun applySignalDspAction(
+                                featureName: String,
+                                autoDisablePureDirect: Boolean,
+                                block: suspend () -> Unit,
+                            ) {
+                                if (nonPcm) {
+                                    controller.showToast("Switch Output Mode to PCM to use EQ & DSP")
+                                    return
+                                }
+                                scope.launch {
+                                    if (autoDisablePureDirect && directOn) {
+                                        repository.setPureDirect(false)
+                                        controller.showToast("Pure Direct turned OFF to apply $featureName")
+                                    }
+                                    block()
+                                }
+                            }
+
                             Text("Audio Signal Path & Live DSP", style = MaterialTheme.typography.headlineMedium, color = accent)
                             SignalPathStep("1. Source", playbackState.signalPath.sourceFormat)
                             SignalPathStep("2. Transport", playbackState.signalPath.transport)
                             SignalPathStep("3. Parametric EQ & Loudness", "${telemetry.eqLabel} • ${playbackState.signalPath.loudnessGain}")
                             SignalPathStep("4. Decoder & Output", playbackState.signalPath.outputEngine)
+                            val hdmiSummary = buildString {
+                                append(if (telemetry.hdmiAc3Supported) "AC-3 ✓" else "AC-3 ✗")
+                                append(" • ")
+                                append(if (telemetry.hdmiEac3Supported) "E-AC-3 ✓" else "E-AC-3 ✗")
+                                if (telemetry.hdmiDtsSupported) append(" • DTS ✓")
+                                append(" • ${telemetry.hdmiMaxChannels}ch max")
+                            }
+                            SignalPathStep("5. TV HDMI Capabilities", hdmiSummary)
+
+                            val outputWarn = telemetry.outputModeWarning
+                            if (!outputWarn.isNullOrBlank()) {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = AmpColors.ErrorSoft.copy(alpha = 0.14f),
+                                    border = BorderStroke(1.dp, AmpColors.ErrorSoft.copy(alpha = 0.55f)),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        text = outputWarn,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = AmpColors.ErrorSoft,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    )
+                                }
+                            }
 
                             Spacer(Modifier.height(4.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -991,7 +1051,7 @@ fun NowPlayingScreen(
                                     label = "Output: ${outputMode.shortLabel}",
                                     icon = Icons.Rounded.HighQuality,
                                     compact = true,
-                                    selected = outputMode != AudioOutputMode.PCM_DIRECT,
+                                    selected = nonPcm,
                                     accentColor = accent,
                                     onClick = { scope.launch { repository.setAudioOutputMode(outputMode.next()) } },
                                 )
@@ -999,7 +1059,7 @@ fun NowPlayingScreen(
                                     label = "Pure Direct: ${if (directOn) "ON" else "OFF"}",
                                     icon = Icons.Rounded.HighQuality,
                                     compact = true,
-                                    selected = directOn && outputMode == AudioOutputMode.PCM_DIRECT,
+                                    selected = directOn && !nonPcm,
                                     accentColor = accent,
                                     onClick = { scope.launch { repository.setPureDirect(!directOn) } },
                                 )
@@ -1007,18 +1067,41 @@ fun NowPlayingScreen(
                                     label = "Fade: ${crossfadeOpt.label}",
                                     icon = Icons.Rounded.Tune,
                                     compact = true,
-                                    selected = crossfadeOpt != com.amptv.plex.data.local.CrossfadeOption.OFF && !directOn && outputMode == AudioOutputMode.PCM_DIRECT,
+                                    selected = crossfadeOpt != com.amptv.plex.data.local.CrossfadeOption.OFF && !dspBypassed,
                                     accentColor = accent,
-                                    onClick = { scope.launch { repository.setCrossfadeOption(crossfadeOpt.next()) } },
+                                    onClick = {
+                                        val nextFade = crossfadeOpt.next()
+                                        applySignalDspAction(
+                                            "Crossfade",
+                                            autoDisablePureDirect = nextFade != com.amptv.plex.data.local.CrossfadeOption.OFF,
+                                        ) {
+                                            repository.setCrossfadeOption(nextFade)
+                                        }
+                                    },
                                 )
-                                val nextEq = EqPreset.entries[(eqPreset.ordinal + 1) % (EqPreset.entries.size - 1)]
+                                val cyclePresets = listOf(
+                                    EqPreset.FLAT,
+                                    EqPreset.LATE_NIGHT,
+                                    EqPreset.WARM_VINYL,
+                                    EqPreset.ACOUSTIC,
+                                    EqPreset.BASS_LIFT,
+                                )
+                                val curIdx = cyclePresets.indexOf(eqPreset)
+                                val nextEq = if (curIdx < 0) EqPreset.FLAT else cyclePresets[(curIdx + 1) % cyclePresets.size]
                                 AmpPillButton(
                                     label = "EQ: ${eqPreset.label}",
                                     icon = Icons.Rounded.Equalizer,
                                     compact = true,
-                                    selected = !directOn && outputMode == AudioOutputMode.PCM_DIRECT && eqPreset != EqPreset.FLAT,
+                                    selected = !dspBypassed && eqPreset != EqPreset.FLAT,
                                     accentColor = accent,
-                                    onClick = { scope.launch { repository.setEqPreset(nextEq) } },
+                                    onClick = {
+                                        applySignalDspAction(
+                                            nextEq.label,
+                                            autoDisablePureDirect = nextEq != EqPreset.FLAT,
+                                        ) {
+                                            repository.setEqPreset(nextEq)
+                                        }
+                                    },
                                 )
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1026,25 +1109,39 @@ fun NowPlayingScreen(
                                     label = "Preamp -",
                                     compact = true,
                                     accentColor = accent,
-                                    onClick = { scope.launch { repository.setReplayGainPreampDb((preampDb - 0.5f).coerceAtLeast(-6f)) } },
+                                    onClick = {
+                                        val next = (preampDb - 0.5f).coerceAtLeast(-6f)
+                                        applySignalDspAction("Preamp", autoDisablePureDirect = kotlin.math.abs(next) > 0.05f) {
+                                            repository.setReplayGainPreampDb(next)
+                                        }
+                                    },
                                 )
                                 AmpPillButton(
                                     label = String.format("Preamp %+.1fdB", preampDb),
                                     compact = true,
-                                    selected = kotlin.math.abs(preampDb) > 0.05f && !directOn,
+                                    selected = kotlin.math.abs(preampDb) > 0.05f && !dspBypassed,
                                     accentColor = accent,
-                                    onClick = { scope.launch { repository.setReplayGainPreampDb(0f) } },
+                                    onClick = {
+                                        applySignalDspAction("Preamp Reset", autoDisablePureDirect = false) {
+                                            repository.setReplayGainPreampDb(0f)
+                                        }
+                                    },
                                 )
                                 AmpPillButton(
                                     label = "Preamp +",
                                     compact = true,
                                     accentColor = accent,
-                                    onClick = { scope.launch { repository.setReplayGainPreampDb((preampDb + 0.5f).coerceAtMost(6f)) } },
+                                    onClick = {
+                                        val next = (preampDb + 0.5f).coerceAtMost(6f)
+                                        applySignalDspAction("Preamp", autoDisablePureDirect = kotlin.math.abs(next) > 0.05f) {
+                                            repository.setReplayGainPreampDb(next)
+                                        }
+                                    },
                                 )
                                 AmpPillButton(
                                     label = if (kotlin.math.abs(bal) < 0.05f) "Bal C" else if (bal < 0f) "Bal L${(-bal * 100).toInt()}" else "Bal R${(bal * 100).toInt()}",
                                     compact = true,
-                                    selected = kotlin.math.abs(bal) > 0.05f && !directOn,
+                                    selected = kotlin.math.abs(bal) > 0.05f && !dspBypassed,
                                     accentColor = accent,
                                     onClick = {
                                         val nextBal = when {
@@ -1052,15 +1149,22 @@ fun NowPlayingScreen(
                                             bal < 0.25f -> 0.5f
                                             else -> -0.5f
                                         }
-                                        scope.launch { repository.setStereoBalance(nextBal) }
+                                        applySignalDspAction("Stereo Balance", autoDisablePureDirect = kotlin.math.abs(nextBal) > 0.05f) {
+                                            repository.setStereoBalance(nextBal)
+                                        }
                                     },
                                 )
                                 AmpPillButton(
                                     label = "Mono: ${if (monoOn) "ON" else "OFF"}",
                                     compact = true,
-                                    selected = monoOn && !directOn,
+                                    selected = monoOn && !dspBypassed,
                                     accentColor = accent,
-                                    onClick = { scope.launch { repository.setMonoDownmix(!monoOn) } },
+                                    onClick = {
+                                        val nextMono = !monoOn
+                                        applySignalDspAction("Mono Downmix", autoDisablePureDirect = nextMono) {
+                                            repository.setMonoDownmix(nextMono)
+                                        }
+                                    },
                                 )
                             }
                             Row(
@@ -1071,7 +1175,7 @@ fun NowPlayingScreen(
                                     label = "Close",
                                     icon = Icons.Rounded.Close,
                                     compact = true,
-                                    selected = !directOn,
+                                    selected = !dspBypassed,
                                     accentColor = accent,
                                     modifier = Modifier.focusRequester(closeFocus),
                                     onClick = { showSignalPath = false },

@@ -11,6 +11,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import java.util.Locale
 import java.util.UUID
 import kotlin.random.Random
 
@@ -360,7 +361,7 @@ class AuthStore(private val context: Context) {
 
     suspend fun setCustomEqBands(bandsDb: List<Float>) {
         if (bandsDb.size != 10) return
-        val serialized = bandsDb.joinToString(",") { "%.1f".format(it.coerceIn(-12f, 12f)) }
+        val serialized = bandsDb.joinToString(",") { String.format(Locale.US, "%.1f", it.coerceIn(-12f, 12f)) }
         context.ampDataStore.edit {
             it[Keys.CUSTOM_EQ_BANDS] = serialized
             it[Keys.EQ_PRESET] = EqPreset.CUSTOM.name

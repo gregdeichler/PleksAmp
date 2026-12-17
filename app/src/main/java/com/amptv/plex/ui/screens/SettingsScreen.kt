@@ -170,30 +170,80 @@ fun SettingsScreen(
 
         // item index 1: Audio Engine & DSP Tuning
         item(key = "settings_audio") {
+            val nonPcm = session.audioOutputMode != AudioOutputMode.PCM_DIRECT
+            val dspBypassed = session.pureDirectEnabled || nonPcm
             val liveOut = telemetry.audioTrackOutputLabel.takeIf { it.isNotBlank() }
+            val hdmiCapsSummary = buildString {
+                append("HDMI Capabilities: ")
+                append(if (telemetry.hdmiAc3Supported) "AC-3 ✓" else "AC-3 ✗")
+                append(" • ")
+                append(if (telemetry.hdmiEac3Supported) "E-AC-3 ✓" else "E-AC-3 ✗")
+                if (telemetry.hdmiDtsSupported) append(" • DTS ✓")
+            }
             val directSubtitle = when {
-                session.audioOutputMode != AudioOutputMode.PCM_DIRECT -> {
-                    "Output: ${session.audioOutputMode.label} • DSP bypassed for hardware/bitstream output" +
-                        if (liveOut != null) " • Active: $liveOut" else ""
+                nonPcm -> {
+                    "Output: ${session.audioOutputMode.label} • DSP bypassed for encoded/offload output" +
+                        (if (liveOut != null) " • Active: $liveOut" else "") +
+                        " • $hdmiCapsSummary"
                 }
                 session.pureDirectEnabled -> {
-                    "Pure Direct ACTIVE: 0 AudioProcessors • Spatializer OFF • Bit-True PCM" +
-                        if (liveOut != null) " • Active: $liveOut"
-                        else if (telemetry.hardwareDirectSupported) " • Hardware Direct PCM ready" else ""
+                    "Pure Direct ACTIVE: Bit-Exact Bypass • Spatializer OFF" +
+                        (if (liveOut != null) " • Active: $liveOut" else "") +
+                        " • $hdmiCapsSummary"
                 }
                 else -> {
-                    "Pure Direct bypass, loudness leveling, preamp (${String.format("%+.1fdB", session.replayGainPreampDb)}), crossfade (${session.crossfadeOption.label}), balance & mono" +
-                        if (liveOut != null) " • Active: $liveOut" else ""
+                    "Loudness leveling, preamp (${String.format("%+.1fdB", session.replayGainPreampDb)}), crossfade (${session.crossfadeOption.label}), balance & mono" +
+                        (if (liveOut != null) " • Active: $liveOut" else "") +
+                        " • $hdmiCapsSummary"
                 }
             }
+
+            fun applyDspAction(
+                featureName: String,
+                autoDisablePureDirect: Boolean,
+                action: suspend () -> Unit,
+            ) {
+                if (nonPcm) {
+                    val msg = "Switch Output Mode to PCM to use EQ & DSP"
+                    statusMessage = msg
+                    app?.playbackController?.showToast(msg)
+                    return
+                }
+                scope.launch {
+                    if (autoDisablePureDirect && session.pureDirectEnabled) {
+                        repository.setPureDirect(false)
+                        val msg = "Pure Direct turned OFF to apply $featureName"
+                        statusMessage = msg
+                        app?.playbackController?.showToast(msg)
+                    }
+                    action()
+                }
+            }
+
             SettingsCard(title = "Audio Engine & Tuning", subtitle = directSubtitle) {
+                val outputWarn = telemetry.outputModeWarning
+                if (!outputWarn.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = AmpColors.ErrorSoft.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, AmpColors.ErrorSoft.copy(alpha = 0.55f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = outputWarn,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = AmpColors.ErrorSoft,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        )
+                    }
+                }
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     item(key = "audio_output_mode_cycle") {
                         AmpPillButton(
                             label = "Output: ${session.audioOutputMode.label}",
                             icon = Icons.Rounded.HighQuality,
                             compact = true,
-                            selected = session.audioOutputMode != AudioOutputMode.PCM_DIRECT,
+                            selected = nonPcm,
                             accentColor = accentColor,
                             onClick = { scope.launch { repository.setAudioOutputMode(session.audioOutputMode.next()) } },
                         )
@@ -203,7 +253,7 @@ fun SettingsScreen(
                             label = "Pure Direct: ${if (session.pureDirectEnabled) "ON" else "OFF"}",
                             icon = Icons.Rounded.HighQuality,
                             compact = true,
-                            selected = session.pureDirectEnabled,
+                            selected = session.pureDirectEnabled && !nonPcm,
                             accentColor = accentColor,
                             onClick = { scope.launch { repository.setPureDirect(!session.pureDirectEnabled) } },
                         )
@@ -213,9 +263,14 @@ fun SettingsScreen(
                             label = "Loudness Leveling: ${if (session.loudnessLevelingEnabled) "ON" else "OFF"}",
                             icon = Icons.Rounded.Equalizer,
                             compact = true,
-                            selected = session.loudnessLevelingEnabled && !session.pureDirectEnabled,
+                            selected = session.loudnessLevelingEnabled && !dspBypassed,
                             accentColor = accentColor,
-                            onClick = { scope.launch { repository.setLoudnessLeveling(!session.loudnessLevelingEnabled) } },
+                            onClick = {
+                                val next = !session.loudnessLevelingEnabled
+                                applyDspAction("Loudness Leveling", autoDisablePureDirect = next) {
+                                    repository.setLoudnessLeveling(next)
+                                }
+                            },
                         )
                     }
                     item(key = "crossfade_cycle") {
@@ -223,18 +278,31 @@ fun SettingsScreen(
                             label = "Crossfade: ${session.crossfadeOption.label}",
                             icon = Icons.Rounded.Tune,
                             compact = true,
-                            selected = session.crossfadeOption != com.amptv.plex.data.local.CrossfadeOption.OFF && !session.pureDirectEnabled,
+                            selected = session.crossfadeOption != com.amptv.plex.data.local.CrossfadeOption.OFF && !dspBypassed,
                             accentColor = accentColor,
-                            onClick = { scope.launch { repository.setCrossfadeOption(session.crossfadeOption.next()) } },
+                            onClick = {
+                                val next = session.crossfadeOption.next()
+                                applyDspAction(
+                                    "Crossfade",
+                                    autoDisablePureDirect = next != com.amptv.plex.data.local.CrossfadeOption.OFF,
+                                ) {
+                                    repository.setCrossfadeOption(next)
+                                }
+                            },
                         )
                     }
                     item(key = "mono_toggle") {
                         AmpPillButton(
                             label = "Mono: ${if (session.monoDownmixEnabled) "ON" else "OFF"}",
                             compact = true,
-                            selected = session.monoDownmixEnabled && !session.pureDirectEnabled,
+                            selected = session.monoDownmixEnabled && !dspBypassed,
                             accentColor = accentColor,
-                            onClick = { scope.launch { repository.setMonoDownmix(!session.monoDownmixEnabled) } },
+                            onClick = {
+                                val next = !session.monoDownmixEnabled
+                                applyDspAction("Mono Downmix", autoDisablePureDirect = next) {
+                                    repository.setMonoDownmix(next)
+                                }
+                            },
                         )
                     }
                 }
@@ -244,16 +312,25 @@ fun SettingsScreen(
                             label = "Preamp -0.5",
                             compact = true,
                             accentColor = accentColor,
-                            onClick = { scope.launch { repository.setReplayGainPreampDb((session.replayGainPreampDb - 0.5f).coerceAtLeast(-6f)) } },
+                            onClick = {
+                                val next = (session.replayGainPreampDb - 0.5f).coerceAtLeast(-6f)
+                                applyDspAction("Preamp", autoDisablePureDirect = abs(next) > 0.05f) {
+                                    repository.setReplayGainPreampDb(next)
+                                }
+                            },
                         )
                     }
                     item(key = "preamp_val") {
                         AmpPillButton(
                             label = String.format("Preamp: %+.1f dB", session.replayGainPreampDb),
                             compact = true,
-                            selected = abs(session.replayGainPreampDb) > 0.05f && !session.pureDirectEnabled,
+                            selected = abs(session.replayGainPreampDb) > 0.05f && !dspBypassed,
                             accentColor = accentColor,
-                            onClick = { scope.launch { repository.setReplayGainPreampDb(0f) } },
+                            onClick = {
+                                applyDspAction("Preamp Reset", autoDisablePureDirect = false) {
+                                    repository.setReplayGainPreampDb(0f)
+                                }
+                            },
                         )
                     }
                     item(key = "preamp_plus") {
@@ -261,7 +338,12 @@ fun SettingsScreen(
                             label = "Preamp +0.5",
                             compact = true,
                             accentColor = accentColor,
-                            onClick = { scope.launch { repository.setReplayGainPreampDb((session.replayGainPreampDb + 0.5f).coerceAtMost(6f)) } },
+                            onClick = {
+                                val next = (session.replayGainPreampDb + 0.5f).coerceAtMost(6f)
+                                applyDspAction("Preamp", autoDisablePureDirect = abs(next) > 0.05f) {
+                                    repository.setReplayGainPreampDb(next)
+                                }
+                            },
                         )
                     }
                     item(key = "bal_l") {
@@ -269,7 +351,12 @@ fun SettingsScreen(
                             label = "Bal L",
                             compact = true,
                             accentColor = accentColor,
-                            onClick = { scope.launch { repository.setStereoBalance((session.stereoBalance - 0.25f).coerceAtLeast(-1f)) } },
+                            onClick = {
+                                val next = (session.stereoBalance - 0.25f).coerceAtLeast(-1f)
+                                applyDspAction("Stereo Balance", autoDisablePureDirect = abs(next) > 0.05f) {
+                                    repository.setStereoBalance(next)
+                                }
+                            },
                         )
                     }
                     item(key = "bal_c") {
@@ -281,9 +368,13 @@ fun SettingsScreen(
                         AmpPillButton(
                             label = balStr,
                             compact = true,
-                            selected = abs(session.stereoBalance) > 0.05f && !session.pureDirectEnabled,
+                            selected = abs(session.stereoBalance) > 0.05f && !dspBypassed,
                             accentColor = accentColor,
-                            onClick = { scope.launch { repository.setStereoBalance(0f) } },
+                            onClick = {
+                                applyDspAction("Balance Center", autoDisablePureDirect = false) {
+                                    repository.setStereoBalance(0f)
+                                }
+                            },
                         )
                     }
                     item(key = "bal_r") {
@@ -291,7 +382,12 @@ fun SettingsScreen(
                             label = "Bal R",
                             compact = true,
                             accentColor = accentColor,
-                            onClick = { scope.launch { repository.setStereoBalance((session.stereoBalance + 0.25f).coerceAtMost(1f)) } },
+                            onClick = {
+                                val next = (session.stereoBalance + 0.25f).coerceAtMost(1f)
+                                applyDspAction("Stereo Balance", autoDisablePureDirect = abs(next) > 0.05f) {
+                                    repository.setStereoBalance(next)
+                                }
+                            },
                         )
                     }
                 }
@@ -300,11 +396,13 @@ fun SettingsScreen(
 
         // item index 2: 10-Band EQ
         item(key = "settings_eq") {
+            val nonPcm = session.audioOutputMode != AudioOutputMode.PCM_DIRECT
+            val dspBypassed = session.pureDirectEnabled || nonPcm
             val activeBands = session.activeEqBandsDb
-            val eqSubtitle = if (session.pureDirectEnabled) {
-                "Bypassed while Pure Direct is ON — turn off Pure Direct to engage Parametric EQ"
-            } else {
-                "Preset: ${session.eqPreset.label} • Select any band and press OK, then ▲/▼ to tune (-12 to +12 dB)"
+            val eqSubtitle = when {
+                nonPcm -> "Bypassed in ${session.audioOutputMode.label} — switch Output Mode to PCM to use Parametric EQ"
+                session.pureDirectEnabled -> "Bypassed while Pure Direct is ON — picking a preset or adjusting a band will disable Pure Direct"
+                else -> "Preset: ${session.eqPreset.label} • Select any band and press OK, then ▲/▼ to tune (-12 to +12 dB)"
             }
             SettingsCard(title = "10-Band Parametric EQ & Acoustic DSP", subtitle = eqSubtitle) {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -312,9 +410,25 @@ fun SettingsScreen(
                         AmpPillButton(
                             label = preset.label,
                             compact = true,
-                            selected = session.eqPreset == preset && !session.pureDirectEnabled,
+                            selected = session.eqPreset == preset && !dspBypassed,
                             accentColor = accentColor,
-                            onClick = { scope.launch { repository.setEqPreset(preset) } },
+                            onClick = {
+                                if (nonPcm) {
+                                    val msg = "Switch Output Mode to PCM to use EQ & DSP"
+                                    statusMessage = msg
+                                    app?.playbackController?.showToast(msg)
+                                } else {
+                                    scope.launch {
+                                        if (session.pureDirectEnabled && preset != EqPreset.FLAT) {
+                                            repository.setPureDirect(false)
+                                            val msg = "Pure Direct turned OFF to apply ${preset.label}"
+                                            statusMessage = msg
+                                            app?.playbackController?.showToast(msg)
+                                        }
+                                        repository.setEqPreset(preset)
+                                    }
+                                }
+                            },
                         )
                     }
                     item(key = "eq_reset") {
@@ -323,9 +437,15 @@ fun SettingsScreen(
                             compact = true,
                             accentColor = accentColor,
                             onClick = {
-                                scope.launch {
-                                    repository.setCustomEqBands(List(10) { 0f })
-                                    repository.setEqPreset(EqPreset.FLAT)
+                                if (nonPcm) {
+                                    val msg = "Switch Output Mode to PCM to use EQ & DSP"
+                                    statusMessage = msg
+                                    app?.playbackController?.showToast(msg)
+                                } else {
+                                    scope.launch {
+                                        repository.setCustomEqBands(List(10) { 0f })
+                                        repository.setEqPreset(EqPreset.FLAT)
+                                    }
                                 }
                             },
                         )
@@ -334,7 +454,7 @@ fun SettingsScreen(
 
                 EqResponseCurveCanvas(
                     bandsDb = activeBands,
-                    bypassed = session.pureDirectEnabled,
+                    bypassed = dspBypassed,
                     accentColor = accentColor,
                 )
 
@@ -348,12 +468,27 @@ fun SettingsScreen(
                             freqLabel = freqLabel,
                             gainDb = db,
                             accentColor = accentColor,
-                            bypassed = session.pureDirectEnabled,
+                            bypassed = dspBypassed,
                             modifier = Modifier.weight(1f),
                             onChangeGain = { newDb ->
-                                val nextBands = activeBands.toMutableList()
-                                nextBands[idx] = newDb.coerceIn(-12f, 12f)
-                                scope.launch { repository.setCustomEqBands(nextBands) }
+                                if (nonPcm) {
+                                    val msg = "Switch Output Mode to PCM to use EQ & DSP"
+                                    statusMessage = msg
+                                    app?.playbackController?.showToast(msg)
+                                } else {
+                                    val clamped = newDb.coerceIn(-12f, 12f)
+                                    val nextBands = activeBands.toMutableList()
+                                    nextBands[idx] = clamped
+                                    scope.launch {
+                                        if (session.pureDirectEnabled && abs(clamped) > 0.05f) {
+                                            repository.setPureDirect(false)
+                                            val msg = "Pure Direct turned OFF to apply Custom EQ"
+                                            statusMessage = msg
+                                            app?.playbackController?.showToast(msg)
+                                        }
+                                        repository.setCustomEqBands(nextBands)
+                                    }
+                                }
                             },
                         )
                     }

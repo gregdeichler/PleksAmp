@@ -13,12 +13,14 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
+import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionToken
 import com.amptv.plex.data.local.AudioOutputMode
 import com.amptv.plex.data.local.CrossfadeOption
 import com.amptv.plex.data.local.DjMode
 import com.amptv.plex.data.plex.LyricLine
 import com.amptv.plex.data.plex.PlexMetadata
+import com.amptv.plex.data.repository.DolbyStreamFormat
 import com.amptv.plex.data.repository.PlexRepository
 import com.amptv.plex.ui.theme.PaletteCache
 import kotlinx.coroutines.CompletableDeferred
@@ -57,7 +59,7 @@ data class SignalPathInfo(
     val sourceFormat: String = "—",
     val transport: String = "Direct Play",
     val loudnessGain: String = "Unity (0.0 dB)",
-    val outputEngine: String = "Media3 ExoPlayer • 16/24-bit PCM",
+    val outputEngine: String = "Media3 ExoPlayer",
 )
 
 data class PlaybackProgress(
@@ -155,8 +157,9 @@ object ExternalScrobblePolicy {
 
 private enum class TrackStage {
     DIRECT_PLAY,
-    DOLBY_AC3,
-    DOLBY_AC3_TS,
+    DOLBY_AC3_HLS,
+    DOLBY_AC3_MKV,
+    DOLBY_AC3_RAW,
     TRANSCODE_FLAC,
 }
 
@@ -263,11 +266,11 @@ class PlaybackController(
     private var lastBookmarkTrackKey: String? = null
     private var skipNextAutoBookmarkRestore: Boolean = false
 
-    @Volatile private var cachedCrossfadeOption: CrossfadeOption = CrossfadeOption.AUTO_RAMP
-    @Volatile private var cachedLoudnessEnabled: Boolean = true
-    @Volatile private var cachedPureDirect: Boolean = false
+    @Volatile private var cachedCrossfadeOption: CrossfadeOption = CrossfadeOption.OFF
+    @Volatile private var cachedLoudnessEnabled: Boolean = false
+    @Volatile private var cachedPureDirect: Boolean = true
     @Volatile private var cachedAudioOutputMode: AudioOutputMode = AudioOutputMode.PCM_DIRECT
-    @Volatile private var cachedEqLabel: String = "Reference Flat"
+    @Volatile private var cachedEqLabel: String = "Bypassed (Pure Direct)"
     @Volatile private var cachedPreampDb: Float = 0f
     @Volatile private var cachedBalance: Float = 0f
     @Volatile private var cachedMonoDownmix: Boolean = false
@@ -276,6 +279,7 @@ class PlaybackController(
     @Volatile private var latestTelemetry: AudioTelemetry = AudioTelemetry()
     @Volatile private var userDesiredSpeed: Float = 1.0f
     @Volatile private var syncSlewActive: Boolean = false
+    private var lastToastedOutputWarning: String? = null
     private var lastCursorSavedMs: Long = 0L
 
     private val _state = MutableStateFlow(PlaybackUiState())
@@ -327,20 +331,29 @@ class PlaybackController(
                 }
                 cachedSectionId = session.musicSectionId
                 cachedIsLocal = session.isLocalConnection
+                val desiredSpeed = session.playbackSpeed.coerceIn(0.5f, 2.0f)
+                val speedChanged = abs(userDesiredSpeed - desiredSpeed) > 0.01f
+                userDesiredSpeed = desiredSpeed
                 if ((directChanged || outputModeChanged) && effectiveBypass) {
                     val ctrl = controller
                     if (ctrl != null) {
                         ctrl.setPlaybackParameters(PlaybackParameters(1.0f, 1.0f))
                     }
                     _state.update { it.copy(playbackSpeed = 1.0f) }
-                } else if ((directChanged || outputModeChanged) && !effectiveBypass && abs(userDesiredSpeed - 1.0f) > 0.01f) {
-                    controller?.setPlaybackParameters(PlaybackParameters(userDesiredSpeed, 1.0f))
-                    _state.update { it.copy(playbackSpeed = userDesiredSpeed) }
+                } else if ((directChanged || outputModeChanged || speedChanged) && !effectiveBypass && !syncSlewActive) {
+                    val ctrl = controller
+                    if (ctrl != null && (abs(ctrl.playbackParameters.speed - desiredSpeed) > 0.01f || abs(_state.value.playbackSpeed - desiredSpeed) > 0.01f)) {
+                        ctrl.setPlaybackParameters(PlaybackParameters(desiredSpeed, 1.0f))
+                    }
+                    _state.update { it.copy(playbackSpeed = desiredSpeed) }
                 }
-                if (outputModeChanged && currentEntries.isNotEmpty()) {
-                    rebuildActiveQueueForOutputMode()
+                if (outputModeChanged) {
+                    lastToastedOutputWarning = null
+                    if (currentEntries.isNotEmpty()) {
+                        rebuildActiveQueueForOutputMode()
+                    }
                 }
-                if (loudnessChanged || directChanged || eqChanged || dspChanged || outputModeChanged) {
+                if (loudnessChanged || directChanged || eqChanged || dspChanged || outputModeChanged || speedChanged) {
                     syncFromPlayer()
                 }
             }
@@ -348,6 +361,13 @@ class PlaybackController(
         telemetryObserverJob = scope.launch {
             AudioSpectrumBus.telemetry.collect { telem ->
                 latestTelemetry = telem
+                val warn = telem.outputModeWarning
+                if (warn != null && warn != lastToastedOutputWarning) {
+                    lastToastedOutputWarning = warn
+                    showToast(warn)
+                } else if (warn == null) {
+                    lastToastedOutputWarning = null
+                }
                 if (currentEntries.isNotEmpty()) {
                     syncFromPlayer()
                 }
@@ -397,6 +417,11 @@ class PlaybackController(
                 mediaController.addListener(playerListener)
                 if (!controllerDeferred.isCompleted) {
                     controllerDeferred.complete(mediaController)
+                }
+                val nonPcm = cachedAudioOutputMode != AudioOutputMode.PCM_DIRECT
+                if (!cachedPureDirect && !nonPcm && !syncSlewActive && abs(userDesiredSpeed - 1.0f) > 0.01f) {
+                    mediaController.setPlaybackParameters(PlaybackParameters(userDesiredSpeed, 1.0f))
+                    _state.update { it.copy(playbackSpeed = userDesiredSpeed) }
                 }
                 syncFromPlayer()
                 startTicker()
@@ -509,29 +534,8 @@ class PlaybackController(
                     activeTrack != null &&
                     activeKey != null
                 ) {
-                    if (trackStages[activeKey] == TrackStage.DOLBY_AC3) {
-                        val tsItem = buildMediaItem(activeTrack, cachedLoudnessEnabled, stageOverride = TrackStage.DOLBY_AC3_TS)
-                        if (tsItem != null) {
-                            showToast("Retrying Dolby MPEG-TS container…")
-                            ctrl.replaceMediaItem(curIdx, tsItem)
-                            ctrl.seekTo(curIdx, 0L)
-                            ctrl.prepare()
-                            ctrl.play()
-                            syncFromPlayer()
-                            return
-                        }
-                    }
-                    if (trackStages[activeKey] != TrackStage.TRANSCODE_FLAC) {
-                        val fallbackItem = buildMediaItem(activeTrack, cachedLoudnessEnabled, forceTranscode = true)
-                        if (fallbackItem != null) {
-                            showToast("Switching to lossless FLAC stream…")
-                            ctrl.replaceMediaItem(curIdx, fallbackItem)
-                            ctrl.seekTo(curIdx, 0L)
-                            ctrl.prepare()
-                            ctrl.play()
-                            syncFromPlayer()
-                            return
-                        }
+                    if (tryFallbackDolbyOrTranscode(ctrl, curIdx, activeTrack, activeKey)) {
+                        return
                     }
                 }
 
@@ -582,30 +586,11 @@ class PlaybackController(
                 }
             }
 
-            if (activeTrack != null && activeKey != null && trackStages[activeKey] == TrackStage.DOLBY_AC3) {
-                val tsItem = buildMediaItem(activeTrack, cachedLoudnessEnabled, stageOverride = TrackStage.DOLBY_AC3_TS)
-                if (tsItem != null) {
-                    showToast("Retrying Dolby MPEG-TS container…")
-                    ctrl.replaceMediaItem(curIdx, tsItem)
-                    ctrl.seekTo(curIdx, 0L)
-                    ctrl.prepare()
-                    ctrl.play()
-                    syncFromPlayer()
-                    return
-                }
-            }
-
-            if (activeTrack != null && activeKey != null && trackStages[activeKey] != TrackStage.TRANSCODE_FLAC) {
-                val fallbackItem = buildMediaItem(activeTrack, cachedLoudnessEnabled, forceTranscode = true)
-                if (fallbackItem != null) {
-                    showToast("Switching to lossless FLAC stream…")
-                    ctrl.replaceMediaItem(curIdx, fallbackItem)
-                    ctrl.seekTo(curIdx, 0L)
-                    ctrl.prepare()
-                    ctrl.play()
-                    syncFromPlayer()
-                    return
-                }
+            if (activeTrack != null &&
+                activeKey != null &&
+                tryFallbackDolbyOrTranscode(ctrl, curIdx, activeTrack, activeKey)
+            ) {
+                return
             }
 
             consecutiveErrors++
@@ -769,27 +754,68 @@ class PlaybackController(
         return c == "ac3" || c == "eac3" || c == "dca" || c == "dts" || c == "truehd"
     }
 
+    private fun nextFallbackStage(current: TrackStage?): TrackStage? = when (current) {
+        TrackStage.DOLBY_AC3_HLS -> TrackStage.DOLBY_AC3_MKV
+        TrackStage.DOLBY_AC3_MKV -> TrackStage.DOLBY_AC3_RAW
+        TrackStage.DOLBY_AC3_RAW -> TrackStage.TRANSCODE_FLAC
+        TrackStage.DIRECT_PLAY -> TrackStage.TRANSCODE_FLAC
+        TrackStage.TRANSCODE_FLAC, null -> null
+    }
+
+    private fun tryFallbackDolbyOrTranscode(
+        ctrl: MediaController,
+        curIdx: Int,
+        activeTrack: PlexMetadata,
+        activeKey: String,
+    ): Boolean {
+        val currentStage = trackStages[activeKey] ?: TrackStage.DIRECT_PLAY
+        val nextStage = nextFallbackStage(currentStage) ?: return false
+        val item = buildMediaItem(activeTrack, cachedLoudnessEnabled, stageOverride = nextStage) ?: return false
+        val message = when (nextStage) {
+            TrackStage.DOLBY_AC3_MKV -> "Retrying Dolby AC-3 (MKV container)…"
+            TrackStage.DOLBY_AC3_RAW -> "Retrying Dolby AC-3 (raw bitstream)…"
+            TrackStage.TRANSCODE_FLAC ->
+                if (cachedAudioOutputMode == AudioOutputMode.DOLBY_BITSTREAM) {
+                    "Plex AC-3 transcode failed — playing FLAC (PCM)"
+                } else {
+                    "Switching to lossless FLAC stream…"
+                }
+            else -> "Retrying playback…"
+        }
+        showToast(message)
+        ctrl.replaceMediaItem(curIdx, item)
+        ctrl.seekTo(curIdx, 0L)
+        ctrl.prepare()
+        ctrl.play()
+        syncFromPlayer()
+        return true
+    }
+
     private fun buildMediaItem(
         track: PlexMetadata,
         loudnessEnabled: Boolean,
         forceTranscode: Boolean = false,
         stageOverride: TrackStage? = null,
+        offsetSeconds: Int = 0,
     ): MediaItem? {
         val targetStage = when {
             stageOverride != null -> stageOverride
             forceTranscode -> TrackStage.TRANSCODE_FLAC
-            cachedAudioOutputMode == AudioOutputMode.DOLBY_BITSTREAM && !isNativeBitstreamCodec(track) -> TrackStage.DOLBY_AC3
+            cachedAudioOutputMode == AudioOutputMode.DOLBY_BITSTREAM && !isNativeBitstreamCodec(track) -> TrackStage.DOLBY_AC3_HLS
             else -> TrackStage.DIRECT_PLAY
         }
         val streamUrl = when (targetStage) {
-            TrackStage.TRANSCODE_FLAC -> repository.buildLosslessTranscodeUrl(track)
-            TrackStage.DOLBY_AC3 -> repository.buildDolbyBitstreamUrl(track, "ac3")
+            TrackStage.TRANSCODE_FLAC -> repository.buildLosslessTranscodeUrl(track, offsetSeconds)
+            TrackStage.DOLBY_AC3_HLS -> repository.buildDolbyBitstreamUrl(track, DolbyStreamFormat.HLS_TS, offsetSeconds)
                 ?: repository.buildStreamUrl(track)
-                ?: repository.buildLosslessTranscodeUrl(track)
-            TrackStage.DOLBY_AC3_TS -> repository.buildDolbyBitstreamUrl(track, "ts")
+                ?: repository.buildLosslessTranscodeUrl(track, offsetSeconds)
+            TrackStage.DOLBY_AC3_MKV -> repository.buildDolbyBitstreamUrl(track, DolbyStreamFormat.HTTP_MKV, offsetSeconds)
                 ?: repository.buildStreamUrl(track)
-                ?: repository.buildLosslessTranscodeUrl(track)
-            TrackStage.DIRECT_PLAY -> repository.buildStreamUrl(track) ?: repository.buildLosslessTranscodeUrl(track)
+                ?: repository.buildLosslessTranscodeUrl(track, offsetSeconds)
+            TrackStage.DOLBY_AC3_RAW -> repository.buildDolbyBitstreamUrl(track, DolbyStreamFormat.HTTP_AC3, offsetSeconds)
+                ?: repository.buildStreamUrl(track)
+                ?: repository.buildLosslessTranscodeUrl(track, offsetSeconds)
+            TrackStage.DIRECT_PLAY -> repository.buildStreamUrl(track) ?: repository.buildLosslessTranscodeUrl(track, offsetSeconds)
         } ?: return null
 
         val key = track.resolvedRatingKey
@@ -854,18 +880,51 @@ class PlaybackController(
         val curPos = ctrl.currentPosition.coerceAtLeast(0L)
         val wasPlaying = ctrl.isPlaying || ctrl.playWhenReady
         val tracks = currentTracksView()
+        val modeToSync = cachedAudioOutputMode
+        val offsetSec = (curPos / 1000L).toInt().coerceAtLeast(0)
+
+        reconnectJob?.cancel()
+        consecutiveErrors = 0
+        ioRetryAttempts = 0
+        ioRetryTrackKey = null
+        stablePlayMsSinceRetry = 0L
+        pendingResumeAfterIdleError = false
+        trackStages.clear()
+        _state.update { it.copy(playbackError = null) }
+
         outputRebuildJob?.cancel()
         outputRebuildJob = scope.launch {
+            runCatching {
+                ctrl.sendCustomCommand(
+                    SessionCommand(AmpPlaybackService.CMD_SYNC_OUTPUT_MODE, Bundle.EMPTY),
+                    Bundle().apply { putString(AmpPlaybackService.EXTRA_OUTPUT_MODE, modeToSync.name) },
+                ).await()
+            }
             withContext(Dispatchers.IO) { runCatching { onEvictStreamPool() } }
             val pairs = hydrateTracksInParallel(tracks, cachedLoudnessEnabled)
             if (pairs.isNotEmpty() && controller === ctrl && ctrl.isConnected) {
                 val targetIdx = curIdx.coerceIn(0, pairs.lastIndex)
+                val targetTrack = pairs[targetIdx].first
+                val targetStage = trackStages[targetTrack.resolvedRatingKey]
+                val useOffsetInUrl = offsetSec > 0 && (
+                    targetStage == TrackStage.DOLBY_AC3_MKV ||
+                        targetStage == TrackStage.DOLBY_AC3_RAW ||
+                        targetStage == TrackStage.TRANSCODE_FLAC
+                    )
+                val finalItems = pairs.mapIndexed { i, (t, item) ->
+                    if (i == targetIdx && useOffsetInUrl) {
+                        buildMediaItem(t, cachedLoudnessEnabled, stageOverride = targetStage, offsetSeconds = offsetSec) ?: item
+                    } else {
+                        item
+                    }
+                }
+                val startPosMs = if (useOffsetInUrl) 0L else curPos
                 currentEntries = pairs.map { nextEntry(it.first) }.toMutableList()
-                ctrl.setMediaItems(pairs.map { it.second }, targetIdx, curPos)
+                ctrl.setMediaItems(finalItems, targetIdx, startPosMs)
                 ctrl.prepare()
                 if (wasPlaying) ctrl.play() else ctrl.pause()
                 syncFromPlayer()
-                showToast("Audio output: ${cachedAudioOutputMode.shortLabel}")
+                showToast("Audio output: ${modeToSync.shortLabel}")
             }
         }
     }
@@ -1157,7 +1216,7 @@ class PlaybackController(
         val ctrl = controller ?: return
         if (speed == null) {
             syncSlewActive = false
-            val target = if (cachedPureDirect) 1.0f else userDesiredSpeed
+            val target = if (cachedPureDirect || cachedAudioOutputMode != AudioOutputMode.PCM_DIRECT) 1.0f else userDesiredSpeed
             ctrl.setPlaybackParameters(PlaybackParameters(target, 1.0f))
         } else {
             syncSlewActive = true
@@ -1554,32 +1613,46 @@ class PlaybackController(
 
         val transportStr = buildString {
             append(
-                when (trackStage) {
-                    TrackStage.DOLBY_AC3, TrackStage.DOLBY_AC3_TS -> "Dolby Digital AC-3 Bitstream"
-                    TrackStage.TRANSCODE_FLAC -> "Lossless FLAC Transcode"
-                    else -> if (cachedAudioOutputMode == AudioOutputMode.HW_OFFLOAD) "Hardware Offload" else "Direct Play"
+                when {
+                    telem.isActualBitstream -> "Dolby Digital AC-3 Bitstream"
+                    cachedAudioOutputMode == AudioOutputMode.DOLBY_BITSTREAM && telem.audioTrackEncoding != 0 ->
+                        "Dolby Requested → PCM Fallback"
+                    cachedAudioOutputMode == AudioOutputMode.HW_OFFLOAD && telem.isActualOffload ->
+                        "Hardware Offload"
+                    cachedAudioOutputMode == AudioOutputMode.HW_OFFLOAD && telem.audioTrackEncoding != 0 ->
+                        "Direct Play → PCM (Offload Unsupported for Codec)"
+                    trackStage == TrackStage.DOLBY_AC3_HLS -> "Dolby AC-3 (HLS) Requested"
+                    trackStage == TrackStage.DOLBY_AC3_MKV -> "Dolby AC-3 (MKV) Requested"
+                    trackStage == TrackStage.DOLBY_AC3_RAW -> "Dolby AC-3 (Raw) Requested"
+                    trackStage == TrackStage.TRANSCODE_FLAC -> "Lossless FLAC Transcode"
+                    else -> "Direct Play"
                 }
             )
             append(" • ")
             append(if (cachedIsLocal) "Direct LAN" else "Remote")
-            if (effectiveBypass) {
-                append(if (nonPcm) " • ${cachedAudioOutputMode.shortLabel}" else " • Bit-Perfect")
-            } else {
-                append(" • ${cachedCrossfadeOption.label}")
+            when {
+                telem.isActualBitstream -> append(" • Passthrough")
+                nonPcm -> append(" • ${cachedAudioOutputMode.shortLabel}")
+                cachedPureDirect -> append(" • Bit-Exact Bypass")
+                else -> append(" • ${cachedCrossfadeOption.label}")
             }
         }
 
-        val decoderLabel = telem.decoderName.takeIf { it.isNotBlank() && it != "—" }
-            ?: if (telem.ffmpegAvailable) "FFmpeg / MediaCodec" else "MediaCodec"
+        val decoderLabel = when {
+            telem.isActualBitstream -> "Bitstream Passthrough"
+            telem.decoderName.isNotBlank() && telem.decoderName != "—" -> telem.decoderName
+            telem.ffmpegAvailable -> "FFmpeg / MediaCodec"
+            else -> "MediaCodec"
+        }
         val sinkLabel = telem.audioTrackOutputLabel.ifBlank { telem.pcmEncodingLabel }
         val outputStr = buildString {
             append("$decoderLabel → $sinkLabel")
             when {
+                telem.isActualBitstream -> append(" • Dolby AC-3 Bitstream")
+                nonPcm && telem.isActualOffload -> append(" • ${cachedAudioOutputMode.shortLabel}")
+                nonPcm && telem.audioTrackEncoding != 0 -> append(" • PCM Fallback (${cachedAudioOutputMode.shortLabel})")
                 nonPcm -> append(" • ${cachedAudioOutputMode.shortLabel}")
-                cachedPureDirect -> {
-                    append(" • PURE DIRECT")
-                    if (telem.hardwareDirectSupported) append(" (HW Direct)")
-                }
+                cachedPureDirect -> append(" • PURE DIRECT")
                 else -> {
                     append(" • $cachedEqLabel")
                     if (cachedMonoDownmix) append(" • Mono")

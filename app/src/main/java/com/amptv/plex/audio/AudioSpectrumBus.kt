@@ -3,6 +3,7 @@ package com.amptv.plex.audio
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
@@ -35,15 +36,25 @@ data class AudioTelemetry(
     val channelCount: Int = 0,
     val pcmEncodingLabel: String = "16-bit PCM",
     val ffmpegAvailable: Boolean = false,
-    val pureDirectActive: Boolean = false,
+    val pureDirectActive: Boolean = true,
     val hardwareDirectSupported: Boolean = false,
     val eqLabel: String = "Reference Flat",
     val preampDb: Float = 0f,
     val stereoBalance: Float = 0f,
     val monoDownmix: Boolean = false,
     val playbackSpeed: Float = 1.0f,
-    val crossfadeLabel: String = "Auto Ramp",
+    val crossfadeLabel: String = "Off (Gapless)",
     val audioTrackOutputLabel: String = "",
+    val audioTrackEncoding: Int = 0,
+    val audioTrackOffload: Boolean = false,
+    val audioTrackSampleRateHz: Int = 0,
+    val isActualBitstream: Boolean = false,
+    val isActualOffload: Boolean = false,
+    val hdmiAc3Supported: Boolean = false,
+    val hdmiEac3Supported: Boolean = false,
+    val hdmiDtsSupported: Boolean = false,
+    val hdmiMaxChannels: Int = 2,
+    val outputModeWarning: String? = null,
 )
 
 /**
@@ -54,6 +65,7 @@ data class AudioTelemetry(
 object AudioSpectrumBus {
     const val BAND_COUNT = 32
 
+    private val writeLock = Any()
     private val slots = Array(3) { AudioVisualFrame() }
     private val publishedSlot = AtomicInteger(0)
     private var writeCursor = 1
@@ -63,17 +75,17 @@ object AudioSpectrumBus {
     val telemetry: StateFlow<AudioTelemetry> = _telemetry.asStateFlow()
 
     fun publishTelemetry(update: (AudioTelemetry) -> AudioTelemetry) {
-        _telemetry.value = update(_telemetry.value)
+        _telemetry.update(update)
     }
 
-    fun beginWrite(): Pair<Int, AudioVisualFrame> {
+    fun beginWrite(): Pair<Int, AudioVisualFrame> = synchronized(writeLock) {
         val pub = publishedSlot.get()
         var idx = writeCursor
         if (idx == pub) {
             idx = (idx + 1) % 3
         }
         writeCursor = (idx + 1) % 3
-        return idx to slots[idx]
+        idx to slots[idx]
     }
 
     fun commitWrite(slotIndex: Int) {
@@ -83,7 +95,7 @@ object AudioSpectrumBus {
 
     fun read(): AudioVisualFrame = slots[publishedSlot.get()]
 
-    fun reset() {
+    fun reset() = synchronized(writeLock) {
         val (idx, frame) = beginWrite()
         frame.clear()
         commitWrite(idx)

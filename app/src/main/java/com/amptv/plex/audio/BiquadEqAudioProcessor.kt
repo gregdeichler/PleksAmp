@@ -24,7 +24,10 @@ import kotlin.math.sqrt
 class BiquadEqAudioProcessor : BaseAudioProcessor() {
 
     @Volatile
-    var bypass: Boolean = false
+    var forceOffloadBypass: Boolean = false
+
+    @Volatile
+    var bypass: Boolean = true
 
     @Volatile
     var lateNightDrc: Boolean = false
@@ -45,9 +48,11 @@ class BiquadEqAudioProcessor : BaseAudioProcessor() {
     private val frameSamples = DoubleArray(MAX_CHANNELS)
 
     private var inputEncoding: Int = C.ENCODING_PCM_16BIT
+    private var actualChannelCount: Int = 2
     private var channelCount: Int = 2
     private var sampleRate: Int = 44100
     private var drcEnvelope: Double = 0.0
+    private var wasProcessing: Boolean = false
 
     @Volatile
     private var coeffsDirty: Boolean = true
@@ -72,12 +77,12 @@ class BiquadEqAudioProcessor : BaseAudioProcessor() {
             inputAudioFormat.encoding == C.ENCODING_PCM_24BIT ||
             inputAudioFormat.encoding == C.ENCODING_PCM_32BIT ||
             inputAudioFormat.encoding == C.ENCODING_PCM_FLOAT
-        if (!supported) return AudioProcessor.AudioFormat.NOT_SET
-        if (bypass || (isAllFlat() && !lateNightDrc)) {
+        if (!supported || forceOffloadBypass) {
             return AudioProcessor.AudioFormat.NOT_SET
         }
         inputEncoding = inputAudioFormat.encoding
-        channelCount = inputAudioFormat.channelCount.coerceIn(1, MAX_CHANNELS)
+        actualChannelCount = inputAudioFormat.channelCount.coerceAtLeast(1)
+        channelCount = actualChannelCount.coerceAtMost(MAX_CHANNELS)
         sampleRate = inputAudioFormat.sampleRate.coerceAtLeast(8000)
         coeffsDirty = true
         return inputAudioFormat
@@ -89,16 +94,30 @@ class BiquadEqAudioProcessor : BaseAudioProcessor() {
 
         val allZero = isAllFlat()
 
-        if (bypass || (allZero && !lateNightDrc)) {
+        if (forceOffloadBypass || bypass || (allZero && !lateNightDrc)) {
+            if (wasProcessing) {
+                z1.fill(0.0)
+                z2.fill(0.0)
+                drcEnvelope = 0.0
+                wasProcessing = false
+            }
             val out = replaceOutputBuffer(remaining)
             out.put(inputBuffer)
             out.flip()
             return
         }
 
+        wasProcessing = true
         if (coeffsDirty) {
             for (i in 0 until BAND_COUNT) {
                 activeBandsDb[i] = targetBandsDb[i]
+                if (abs(activeBandsDb[i]) <= 0.05f) {
+                    for (ch in 0 until MAX_CHANNELS) {
+                        val idx = ch * BAND_COUNT + i
+                        z1[idx] = 0.0
+                        z2[idx] = 0.0
+                    }
+                }
                 val c = computePeakingCoefficients(
                     freqHz = BAND_FREQUENCIES[i].toDouble(),
                     sampleRate = sampleRate.toDouble(),
@@ -119,7 +138,7 @@ class BiquadEqAudioProcessor : BaseAudioProcessor() {
             C.ENCODING_PCM_32BIT, C.ENCODING_PCM_FLOAT -> 4
             else -> return
         }
-        val frameBytes = bytesPerSample * channelCount
+        val frameBytes = bytesPerSample * actualChannelCount
         val totalFrames = remaining / frameBytes
         if (totalFrames <= 0) {
             val out = replaceOutputBuffer(remaining)
@@ -166,6 +185,10 @@ class BiquadEqAudioProcessor : BaseAudioProcessor() {
             for (ch in 0 until channelCount) {
                 val limited = ReplayGainAudioProcessor.softLimit((frameSamples[ch] * sharedGain).toFloat())
                 writeNormalizedSample(outputBuffer, limited)
+            }
+            for (ch in channelCount until actualChannelCount) {
+                val passthroughSample = readNormalizedSample(inputBuffer)
+                writeNormalizedSample(outputBuffer, passthroughSample)
             }
         }
 
