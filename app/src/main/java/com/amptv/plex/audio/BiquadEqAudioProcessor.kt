@@ -17,8 +17,9 @@ import kotlin.math.sqrt
  * Zero-allocation 10-band ISO octave peaking EQ + optional "Late Night" living-room
  * dynamic range compressor (DRC).
  *
- * When [bypass] is true (Pure Direct or flat 0 dB with DRC off), input PCM is copied
- * byte-for-byte into the output buffer without arithmetic modification.
+ * When [bypass] is true (Pure Direct or flat 0 dB with DRC off) and the ~15ms de-click
+ * crossfade ramp has settled at 0.0, input PCM is copied byte-for-byte into the output
+ * buffer without arithmetic modification.
  */
 @OptIn(UnstableApi::class)
 class BiquadEqAudioProcessor : BaseAudioProcessor() {
@@ -32,10 +33,12 @@ class BiquadEqAudioProcessor : BaseAudioProcessor() {
     @Volatile
     var lateNightDrc: Boolean = false
 
-    private val targetBandsDb = FloatArray(BAND_COUNT)
+    // Swapped atomically only when values actually differ (no cross-thread torn array reads)
+    @Volatile
+    private var targetBandsSnapshot = FloatArray(BAND_COUNT)
     private val activeBandsDb = FloatArray(BAND_COUNT)
 
-    // Per-band Direct Form II Transposed coefficients
+    // Per-band Direct Form II Transposed coefficients (written in-place, zero heap alloc)
     private val b0 = DoubleArray(BAND_COUNT)
     private val b1 = DoubleArray(BAND_COUNT)
     private val b2 = DoubleArray(BAND_COUNT)
@@ -46,29 +49,41 @@ class BiquadEqAudioProcessor : BaseAudioProcessor() {
     private val z1 = DoubleArray(MAX_CHANNELS * BAND_COUNT)
     private val z2 = DoubleArray(MAX_CHANNELS * BAND_COUNT)
     private val frameSamples = DoubleArray(MAX_CHANNELS)
+    private val drySamples = DoubleArray(MAX_CHANNELS)
 
     private var inputEncoding: Int = C.ENCODING_PCM_16BIT
     private var actualChannelCount: Int = 2
     private var channelCount: Int = 2
     private var sampleRate: Int = 44100
     private var drcEnvelope: Double = 0.0
+    private var wetMix: Float = 0f
+    private var wetRampPerFrame: Float = 0.0015f
     private var wasProcessing: Boolean = false
 
     @Volatile
     private var coeffsDirty: Boolean = true
 
-    private fun isAllFlat(): Boolean {
+    private fun isAllFlat(bands: FloatArray): Boolean {
         for (i in 0 until BAND_COUNT) {
-            if (abs(targetBandsDb[i]) > 0.05f) return false
+            if (abs(bands[i]) > 0.05f) return false
         }
         return true
     }
 
     fun setBands(bandsDb: List<Float>) {
         if (bandsDb.size != BAND_COUNT) return
+        val prev = targetBandsSnapshot
+        var changed = false
         for (i in 0 until BAND_COUNT) {
-            targetBandsDb[i] = bandsDb[i].coerceIn(-12f, 12f)
+            val clamped = bandsDb[i].coerceIn(-12f, 12f)
+            if (abs(clamped - prev[i]) > 0.01f) {
+                changed = true
+                break
+            }
         }
+        if (!changed) return
+        val next = FloatArray(BAND_COUNT) { i -> bandsDb[i].coerceIn(-12f, 12f) }
+        targetBandsSnapshot = next
         coeffsDirty = true
     }
 
@@ -84,6 +99,8 @@ class BiquadEqAudioProcessor : BaseAudioProcessor() {
         actualChannelCount = inputAudioFormat.channelCount.coerceAtLeast(1)
         channelCount = actualChannelCount.coerceAtMost(MAX_CHANNELS)
         sampleRate = inputAudioFormat.sampleRate.coerceAtLeast(8000)
+        // ~15ms smooth dry <-> wet crossfade ramp
+        wetRampPerFrame = (1f / (0.015f * sampleRate)).coerceIn(0.0002f, 0.02f)
         coeffsDirty = true
         return inputAudioFormat
     }
@@ -92,9 +109,14 @@ class BiquadEqAudioProcessor : BaseAudioProcessor() {
         val remaining = inputBuffer.remaining()
         if (remaining <= 0) return
 
-        val allZero = isAllFlat()
+        val snapshot = targetBandsSnapshot
+        val allZero = isAllFlat(snapshot)
+        val wantActive = !forceOffloadBypass && !bypass && (!allZero || lateNightDrc)
+        val targetWet = if (wantActive) 1.0f else 0.0f
 
-        if (forceOffloadBypass || bypass || (allZero && !lateNightDrc)) {
+        // Bit-exact byte copy fast-path once ramp reaches pure dry
+        if (forceOffloadBypass || (!wantActive && wetMix <= 0.0001f)) {
+            wetMix = 0f
             if (wasProcessing) {
                 z1.fill(0.0)
                 z2.fill(0.0)
@@ -109,25 +131,23 @@ class BiquadEqAudioProcessor : BaseAudioProcessor() {
 
         wasProcessing = true
         if (coeffsDirty) {
+            val sr = sampleRate.toDouble()
             for (i in 0 until BAND_COUNT) {
-                activeBandsDb[i] = targetBandsDb[i]
-                if (abs(activeBandsDb[i]) <= 0.05f) {
+                val gainDb = snapshot[i]
+                activeBandsDb[i] = gainDb
+                if (abs(gainDb) <= 0.05f) {
                     for (ch in 0 until MAX_CHANNELS) {
                         val idx = ch * BAND_COUNT + i
                         z1[idx] = 0.0
                         z2[idx] = 0.0
                     }
                 }
-                val c = computePeakingCoefficients(
+                writePeakingCoefficients(
+                    bandIdx = i,
                     freqHz = BAND_FREQUENCIES[i].toDouble(),
-                    sampleRate = sampleRate.toDouble(),
-                    gainDb = activeBandsDb[i].toDouble(),
+                    sampleRate = sr,
+                    gainDb = gainDb.toDouble(),
                 )
-                b0[i] = c[0]
-                b1[i] = c[1]
-                b2[i] = c[2]
-                a1[i] = c[3]
-                a2[i] = c[4]
             }
             coeffsDirty = false
         }
@@ -149,19 +169,32 @@ class BiquadEqAudioProcessor : BaseAudioProcessor() {
         val outputBuffer = replaceOutputBuffer(remaining)
         val drcActive = lateNightDrc
         val applyEq = !allZero
+        val ramp = wetRampPerFrame
 
         for (frame in 0 until totalFrames) {
+            val diff = targetWet - wetMix
+            wetMix = if (abs(diff) <= ramp) targetWet else wetMix + if (diff > 0f) ramp else -ramp
+            val wMix = wetMix.toDouble()
+            val dMix = 1.0 - wMix
+
             var framePeak = 0.0
             for (ch in 0 until channelCount) {
-                var sample = readNormalizedSample(inputBuffer).toDouble()
+                val dry = readNormalizedSample(inputBuffer).toDouble()
+                drySamples[ch] = dry
+                var sample = dry
                 if (applyEq) {
                     val chOffset = ch * BAND_COUNT
                     for (band in 0 until BAND_COUNT) {
                         if (abs(activeBandsDb[band]) <= 0.05f) continue
                         val idx = chOffset + band
                         val y = b0[band] * sample + z1[idx]
-                        z1[idx] = b1[band] * sample - a1[band] * y + z2[idx]
-                        z2[idx] = b2[band] * sample - a2[band] * y
+                        var nz1 = b1[band] * sample - a1[band] * y + z2[idx]
+                        var nz2 = b2[band] * sample - a2[band] * y
+                        // Flush denormals to avoid ARM FPU microcode stalls during silence
+                        if (abs(nz1) < DENORMAL_FLOOR) nz1 = 0.0
+                        if (abs(nz2) < DENORMAL_FLOOR) nz2 = 0.0
+                        z1[idx] = nz1
+                        z2[idx] = nz2
                         sample = y
                     }
                 }
@@ -173,6 +206,7 @@ class BiquadEqAudioProcessor : BaseAudioProcessor() {
                 // Linked stereo/multichannel envelope so both channels compress identically without image shifting
                 val coeff = if (framePeak > drcEnvelope) 0.015 else 0.00025
                 drcEnvelope = drcEnvelope * (1.0 - coeff) + framePeak * coeff
+                if (abs(drcEnvelope) < DENORMAL_FLOOR) drcEnvelope = 0.0
                 if (drcEnvelope > 0.125) {
                     val compressed = 0.125 + (drcEnvelope - 0.125) / 3.0
                     (compressed / drcEnvelope) * 1.48
@@ -183,7 +217,9 @@ class BiquadEqAudioProcessor : BaseAudioProcessor() {
                 1.0
             }
             for (ch in 0 until channelCount) {
-                val limited = ReplayGainAudioProcessor.softLimit((frameSamples[ch] * sharedGain).toFloat())
+                val wet = frameSamples[ch] * sharedGain
+                val blended = if (wMix >= 0.9999) wet else drySamples[ch] * dMix + wet * wMix
+                val limited = ReplayGainAudioProcessor.softLimit(blended.toFloat())
                 writeNormalizedSample(outputBuffer, limited)
             }
             for (ch in channelCount until actualChannelCount) {
@@ -192,10 +228,47 @@ class BiquadEqAudioProcessor : BaseAudioProcessor() {
             }
         }
 
+        if (!wantActive && wetMix <= 0.0001f) {
+            wetMix = 0f
+            z1.fill(0.0)
+            z2.fill(0.0)
+            drcEnvelope = 0.0
+            wasProcessing = false
+        }
+
         while (inputBuffer.hasRemaining()) {
             outputBuffer.put(inputBuffer.get())
         }
         outputBuffer.flip()
+    }
+
+    private fun writePeakingCoefficients(
+        bandIdx: Int,
+        freqHz: Double,
+        sampleRate: Double,
+        gainDb: Double,
+        q: Double = 1.41,
+    ) {
+        if (abs(gainDb) < 0.01 || freqHz >= sampleRate * 0.49) {
+            b0[bandIdx] = 1.0
+            b1[bandIdx] = 0.0
+            b2[bandIdx] = 0.0
+            a1[bandIdx] = 0.0
+            a2[bandIdx] = 0.0
+            return
+        }
+        val a = 10.0.pow(gainDb / 40.0)
+        val omega = 2.0 * PI * freqHz / sampleRate
+        val sinW = sin(omega)
+        val cosW = cos(omega)
+        val alpha = sinW / (2.0 * q)
+
+        val a0 = 1.0 + alpha / a
+        b0[bandIdx] = (1.0 + alpha * a) / a0
+        b1[bandIdx] = (-2.0 * cosW) / a0
+        b2[bandIdx] = (1.0 - alpha * a) / a0
+        a1[bandIdx] = (-2.0 * cosW) / a0
+        a2[bandIdx] = (1.0 - alpha / a) / a0
     }
 
     private fun readNormalizedSample(buf: ByteBuffer): Float {
@@ -239,6 +312,7 @@ class BiquadEqAudioProcessor : BaseAudioProcessor() {
         z1.fill(0.0)
         z2.fill(0.0)
         drcEnvelope = 0.0
+        wetMix = 0f
         coeffsDirty = true
     }
 
@@ -246,12 +320,15 @@ class BiquadEqAudioProcessor : BaseAudioProcessor() {
         z1.fill(0.0)
         z2.fill(0.0)
         drcEnvelope = 0.0
+        wetMix = 0f
+        wasProcessing = false
         coeffsDirty = true
     }
 
     companion object {
         const val BAND_COUNT = 10
         private const val MAX_CHANNELS = 8
+        private const val DENORMAL_FLOOR = 1e-15
         val BAND_FREQUENCIES = floatArrayOf(31f, 62f, 125f, 250f, 500f, 1000f, 2000f, 4000f, 8000f, 16000f)
         val BAND_LABELS = listOf("31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k")
 
@@ -301,13 +378,14 @@ class BiquadEqAudioProcessor : BaseAudioProcessor() {
                 if (abs(g) < 0.01) continue
                 val c = computePeakingCoefficients(BAND_FREQUENCIES[i].toDouble(), sampleRate, g)
                 val numRe = c[0] + c[1] * cosW + c[2] * cos2W
-                val numIm = -c[1] * sinW - c[2] * sin2W
+                val numIm = -(c[1] * sinW + c[2] * sin2W)
                 val denRe = 1.0 + c[3] * cosW + c[4] * cos2W
-                val denIm = -c[3] * sinW - c[4] * sin2W
-                val mag = sqrt((numRe * numRe + numIm * numIm) / (denRe * denRe + denIm * denIm).coerceAtLeast(1e-12))
-                totalMag *= mag
+                val denIm = -(c[3] * sinW + c[4] * sin2W)
+                val numMag = sqrt(numRe * numRe + numIm * numIm)
+                val denMag = sqrt(denRe * denRe + denIm * denIm).coerceAtLeast(1e-9)
+                totalMag *= numMag / denMag
             }
-            return (20.0 * kotlin.math.log10(totalMag.coerceAtLeast(1e-6)))
+            return 20.0 * kotlin.math.log10(totalMag.coerceAtLeast(1e-9))
         }
     }
 }

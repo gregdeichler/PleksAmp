@@ -1,9 +1,11 @@
 package com.amptv.plex.ui.screens
 
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -43,9 +45,16 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusRestorer
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -63,12 +72,15 @@ import com.amptv.plex.data.repository.PlexRepository
 import com.amptv.plex.tv.TvChannelPublisher
 import com.amptv.plex.ui.components.AmpMediaCard
 import com.amptv.plex.ui.components.AmpPillButton
+import com.amptv.plex.ui.components.HomeSkeletonStage
+import com.amptv.plex.ui.components.ampFocusHalo
 import com.amptv.plex.ui.components.formatDurationMs
 import com.amptv.plex.ui.theme.AmpColors
 import com.amptv.plex.ui.theme.PaletteCache
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun HomeScreen(
     session: AmpSession,
@@ -155,15 +167,31 @@ fun HomeScreen(
 
     val accent by animateColorAsState(spotlightPalette.accent, tween(700), label = "homeAccent")
     val glowPrimary by animateColorAsState(spotlightPalette.primary, tween(700), label = "homeGlow")
+    val retryFocus = remember { FocusRequester() }
+    val headerFocus = remember { FocusRequester() }
+    val resumeFocus = remember { FocusRequester() }
+    val spotlightPlayFocus = remember { FocusRequester() }
+    val hasResume = savedSession != null && !hasActivePlayback
 
-    if (loading && displayHubs.isEmpty()) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator(color = AmpColors.Amber)
-        }
-        return
+    val homeStateKey = when {
+        loading && displayHubs.isEmpty() -> "loading"
+        !loading && displayHubs.isEmpty() -> "error"
+        else -> "content"
     }
 
-    if (!loading && displayHubs.isEmpty()) {
+    LaunchedEffect(homeStateKey) {
+        if (homeStateKey == "error") {
+            withFrameNanos {}
+            runCatching { retryFocus.requestFocus() }
+        }
+    }
+
+    Crossfade(targetState = homeStateKey, animationSpec = tween(260), label = "homeCrossfade") { state ->
+    when (state) {
+    "loading" -> {
+        HomeSkeletonStage(accentColor = accent)
+    }
+    "error" -> {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
@@ -176,13 +204,13 @@ fun HomeScreen(
                     label = "Retry",
                     icon = Icons.Rounded.Refresh,
                     selected = true,
+                    modifier = Modifier.focusRequester(retryFocus),
                     onClick = { retryTick++ },
                 )
             }
         }
-        return
     }
-
+    else -> {
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -216,6 +244,12 @@ fun HomeScreen(
                             icon = Icons.Rounded.LibraryMusic,
                             compact = true,
                             accentColor = accent,
+                            modifier = Modifier
+                                .focusRequester(headerFocus)
+                                .focusProperties {
+                                    if (hasResume) down = resumeFocus
+                                    else if (spotlightAlbum != null) down = spotlightPlayFocus
+                                },
                             onClick = onSwitchLibraryServer,
                         )
                     }
@@ -232,15 +266,25 @@ fun HomeScreen(
                 }
             }
 
-            if (savedSession != null && !hasActivePlayback) {
+            if (hasResume && savedSession != null) {
                 item(key = "resume_listening_${savedSession.trackTitle}") {
+                    var resumeFocused by remember { mutableStateOf(false) }
+                    // Entire full-width banner is a single focusable so vertical D-pad never skips it!
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 36.dp),
+                            .padding(horizontal = 36.dp)
+                            .focusRequester(resumeFocus)
+                            .focusProperties {
+                                up = headerFocus
+                                if (spotlightAlbum != null) down = spotlightPlayFocus
+                            }
+                            .ampFocusHalo(focused = resumeFocused, accentColor = accent, cornerRadius = 18.dp)
+                            .onFocusChanged { resumeFocused = it.isFocused }
+                            .clickable(onClick = onResumeSession),
                         shape = RoundedCornerShape(18.dp),
-                        color = AmpColors.SurfaceElevated,
-                        border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
+                        color = if (resumeFocused) accent.copy(alpha = 0.16f) else AmpColors.SurfaceElevated,
+                        border = if (resumeFocused) null else BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
                         shadowElevation = 12.dp,
                     ) {
                         Row(
@@ -285,13 +329,18 @@ fun HomeScreen(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
-                            AmpPillButton(
-                                label = "Resume",
-                                icon = Icons.Rounded.Restore,
-                                selected = true,
-                                accentColor = accent,
-                                onClick = onResumeSession,
-                            )
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = if (resumeFocused) accent else accent.copy(alpha = 0.22f),
+                                border = BorderStroke(1.dp, accent.copy(alpha = 0.55f)),
+                            ) {
+                                Text(
+                                    text = "Resume",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = if (resumeFocused) Color(0xFF121008) else accent,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                                )
+                            }
                         }
                     }
                 }
@@ -379,12 +428,20 @@ fun HomeScreen(
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                     Spacer(Modifier.height(16.dp))
-                                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Row(
+                                        modifier = Modifier.focusRestorer { spotlightPlayFocus },
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
                                         AmpPillButton(
                                             label = "Play Album",
                                             icon = Icons.Rounded.PlayArrow,
                                             selected = true,
                                             accentColor = accent,
+                                            modifier = Modifier
+                                                .focusRequester(spotlightPlayFocus)
+                                                .focusProperties {
+                                                    up = if (hasResume) resumeFocus else headerFocus
+                                                },
                                             onClick = { onPlayAlbum(spotlightAlbum.resolvedRatingKey, false) },
                                         )
                                         AmpPillButton(
@@ -427,14 +484,16 @@ fun HomeScreen(
                         modifier = Modifier.padding(horizontal = 36.dp),
                     )
                     Spacer(Modifier.height(14.dp))
+                    val firstCardFocus = remember { FocusRequester() }
                     LazyRow(
+                        modifier = Modifier.focusRestorer { firstCardFocus },
                         contentPadding = PaddingValues(horizontal = 36.dp),
                         horizontalArrangement = Arrangement.spacedBy(20.dp),
                     ) {
                         itemsIndexed(
                             items = hub.items,
                             key = { itemIdx, item -> "h${hubIdx}_i${itemIdx}_${item.resolvedRatingKey}_${item.title}" },
-                        ) { _, item ->
+                        ) { itemIdx, item ->
                             val supportsMenu = item.type in setOf("album", "artist", "track") || item.isPlayableTrack
                             AmpMediaCard(
                                 title = item.title,
@@ -443,6 +502,7 @@ fun HomeScreen(
                                 circularImage = item.type == "artist",
                                 accentColor = accent,
                                 badgeText = if (item.type == "album") item.year?.toString() else null,
+                                modifier = if (itemIdx == 0) Modifier.focusRequester(firstCardFocus) else Modifier,
                                 onClick = { onOpenItem(item) },
                                 onQuickPlay = if (supportsMenu) ({ onQuickPlayItem(item) }) else null,
                                 onContextMenu = if (supportsMenu) ({ onShowItemMenu(item) }) else null,
@@ -452,5 +512,8 @@ fun HomeScreen(
                 }
             }
         }
+    }
+    }
+    }
     }
 }

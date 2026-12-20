@@ -33,7 +33,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
@@ -54,6 +58,7 @@ private enum class ArtistSort(val label: String, val plexSort: String, val icon:
 
 private const val ARTISTS_PAGE_SIZE = 60
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun ArtistsScreen(
     session: AmpSession,
@@ -222,17 +227,24 @@ fun ArtistsScreen(
         )
         Spacer(Modifier.height(10.dp))
 
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        val selectedSortFocus = remember { FocusRequester() }
+        val firstGridItemFocus = remember { FocusRequester() }
+        LazyRow(
+            modifier = Modifier.focusRestorer { selectedSortFocus },
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             itemsIndexed(
                 items = ArtistSort.entries,
                 key = { _, option -> option.name },
             ) { _, option ->
+                val isSel = sort == option
                 AmpPillButton(
                     label = option.label,
                     icon = option.icon,
                     compact = true,
-                    selected = sort == option,
+                    selected = isSel,
                     accentColor = accentColor,
+                    modifier = if (isSel) Modifier.focusRequester(selectedSortFocus) else Modifier,
                     onClick = {
                         if (sort != option) {
                             sort = option
@@ -300,6 +312,7 @@ fun ArtistsScreen(
             else -> {
                 LazyVerticalGrid(
                     state = gridState,
+                    modifier = Modifier.focusRestorer { firstGridItemFocus },
                     columns = GridCells.Adaptive(minSize = 154.dp),
                     contentPadding = PaddingValues(bottom = 24.dp, top = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(18.dp),
@@ -308,7 +321,7 @@ fun ArtistsScreen(
                     itemsIndexed(
                         items = items,
                         key = { idx, artist -> "art_${sort.name}_${selectedCharKey}_${idx}_${artist.resolvedRatingKey}_${artist.title}" },
-                    ) { _, artist ->
+                    ) { idx, artist ->
                         val sub = artist.genreSummary.ifBlank {
                             artist.childCount?.let { "$it albums" } ?: "Artist"
                         }
@@ -316,9 +329,10 @@ fun ArtistsScreen(
                             title = artist.title.ifBlank { "Unknown Artist" },
                             subtitle = sub,
                             imageUrl = repository.buildThumbUrl(artist.bestThumb, 260),
-                            cardWidth = 154.dp,
+                            cardWidth = null,
                             circularImage = true,
                             accentColor = accentColor,
+                            modifier = if (idx == 0) Modifier.focusRequester(firstGridItemFocus) else Modifier,
                             onClick = { onOpenArtist(artist.resolvedRatingKey) },
                             onQuickPlay = { onQuickPlayArtist(artist.resolvedRatingKey) },
                             onContextMenu = { onShowArtistMenu(artist) },

@@ -2,6 +2,7 @@ package com.amptv.plex.ui.components
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,8 +25,6 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -34,18 +33,24 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.amptv.plex.data.plex.PlexMetadata
 import com.amptv.plex.ui.theme.AmpColors
+import kotlinx.coroutines.delay
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun SavePlaylistDialog(
     defaultTitle: String,
@@ -56,9 +61,7 @@ fun SavePlaylistDialog(
 ) {
     var title by remember(defaultTitle) { mutableStateOf(defaultTitle) }
     val saveFocus = remember { FocusRequester() }
-    LaunchedEffect(Unit) {
-        runCatching { saveFocus.requestFocus() }
-    }
+    val selectedPresetFocus = remember { FocusRequester() }
 
     val quickNames = remember(defaultTitle) {
         listOf(defaultTitle, "PleksAmp Mix", "Late Night Hi-Fi", "Weekend Rotation").distinct()
@@ -68,10 +71,16 @@ fun SavePlaylistDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
+        LaunchedEffect(Unit) {
+            withFrameNanos {}
+            delay(30L)
+            runCatching { saveFocus.requestFocus() }
+        }
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color(0xCA040508)),
+                .background(Color(0xCA040508))
+                .focusGroup(),
             contentAlignment = Alignment.Center,
         ) {
             Surface(
@@ -93,31 +102,31 @@ fun SavePlaylistDialog(
                         color = AmpColors.TextSecondary,
                     )
 
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        itemsIndexed(quickNames) { _, preset ->
+                    LazyRow(
+                        modifier = Modifier.focusRestorer { selectedPresetFocus },
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        itemsIndexed(quickNames) { idx, preset ->
+                            val isSel = title == preset
                             AmpPillButton(
                                 label = preset,
                                 compact = true,
-                                selected = title == preset,
+                                selected = isSel,
                                 accentColor = accentColor,
+                                modifier = if (isSel || idx == 0) Modifier.focusRequester(selectedPresetFocus) else Modifier,
                                 onClick = { title = preset },
                             )
                         }
                     }
 
-                    OutlinedTextField(
+                    AmpTvTextField(
                         value = title,
                         onValueChange = { title = it },
-                        singleLine = true,
-                        label = { Text("Playlist name") },
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = accentColor,
-                            unfocusedBorderColor = AmpColors.Divider,
-                            focusedTextColor = AmpColors.TextPrimary,
-                            unfocusedTextColor = AmpColors.TextPrimary,
-                            focusedLabelColor = accentColor,
-                            unfocusedLabelColor = AmpColors.TextSecondary,
-                        ),
+                        placeholder = "Playlist name",
+                        label = "Playlist name",
+                        accentColor = accentColor,
+                        imeAction = ImeAction.Done,
+                        onImeSubmit = { runCatching { saveFocus.requestFocus() } },
                         modifier = Modifier.fillMaxWidth(),
                     )
 
@@ -156,18 +165,21 @@ fun AddToPlaylistDialog(
     onCreateNew: () -> Unit,
 ) {
     val firstFocus = remember { FocusRequester() }
-    LaunchedEffect(playlists.size) {
-        runCatching { firstFocus.requestFocus() }
-    }
 
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
+        LaunchedEffect(Unit) {
+            withFrameNanos {}
+            delay(30L)
+            runCatching { firstFocus.requestFocus() }
+        }
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color(0xCA040508)),
+                .background(Color(0xCA040508))
+                .focusGroup(),
             contentAlignment = Alignment.Center,
         ) {
             Surface(

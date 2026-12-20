@@ -5,6 +5,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -44,18 +45,15 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onKeyEvent
-import androidx.compose.ui.input.key.type
-import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -73,6 +71,7 @@ import com.amptv.plex.ui.components.formatDurationMs
 import com.amptv.plex.ui.theme.AmpColors
 import com.amptv.plex.ui.theme.PaletteCache
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun AlbumDetailScreen(
     albumRatingKey: String,
@@ -146,13 +145,18 @@ fun AlbumDetailScreen(
     val primaryBg by animateColorAsState(palette.primary, tween(600), label = "albumPrimary")
 
     if (loading) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Box(Modifier.fillMaxSize().focusable(), contentAlignment = Alignment.Center) {
             CircularProgressIndicator(color = AmpColors.Amber)
         }
         return
     }
 
     if (errorMessage != null && tracks.isEmpty()) {
+        val retryFocus = remember { FocusRequester() }
+        LaunchedEffect(Unit) {
+            withFrameNanos {}
+            runCatching { retryFocus.requestFocus() }
+        }
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
@@ -172,6 +176,7 @@ fun AlbumDetailScreen(
                         label = "Retry",
                         icon = Icons.Rounded.Refresh,
                         selected = true,
+                        modifier = Modifier.focusRequester(retryFocus),
                         onClick = { retryTick++ },
                     )
                     AmpPillButton(
@@ -195,11 +200,13 @@ fun AlbumDetailScreen(
     val artistKey = album?.parentRatingKey ?: tracks.firstOrNull()?.grandparentRatingKey
     val qualityBadge = tracks.firstOrNull()?.audioQualityLabel?.takeIf { it.isNotBlank() }
 
-    val focusManager = LocalFocusManager.current
     val playButtonFocus = remember { FocusRequester() }
     val firstTrackFocus = remember { FocusRequester() }
+    val gatefoldGroupRequester = remember { FocusRequester() }
+    val tracklistGroupRequester = remember { FocusRequester() }
     LaunchedEffect(albumRatingKey, tracks.isNotEmpty()) {
         if (tracks.isNotEmpty()) {
+            withFrameNanos {}
             runCatching { playButtonFocus.requestFocus() }
         }
     }
@@ -224,16 +231,11 @@ fun AlbumDetailScreen(
                 modifier = Modifier
                     .width(276.dp)
                     .verticalScroll(rememberScrollState())
-                    .onKeyEvent { ev ->
-                        if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionRight && tracks.isNotEmpty()) {
-                            val moved = runCatching { focusManager.moveFocus(FocusDirection.Right) }.getOrDefault(false)
-                            if (moved) true else runCatching { firstTrackFocus.requestFocus(); true }.getOrElse {
-                                runCatching { focusManager.moveFocus(FocusDirection.Next) }.getOrDefault(false)
-                            }
-                        } else {
-                            false
-                        }
-                    },
+                    .focusRequester(gatefoldGroupRequester)
+                    .focusProperties {
+                        right = tracklistGroupRequester
+                    }
+                    .focusRestorer { playButtonFocus },
             ) {
                 AmpPillButton(
                     label = "Back",
@@ -389,14 +391,11 @@ fun AlbumDetailScreen(
             LazyColumn(
                 modifier = Modifier
                     .weight(1f)
-                    .onKeyEvent { ev ->
-                        if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
-                            val moved = runCatching { focusManager.moveFocus(FocusDirection.Left) }.getOrDefault(false)
-                            if (moved) true else runCatching { playButtonFocus.requestFocus(); true }.getOrDefault(false)
-                        } else {
-                            false
-                        }
-                    },
+                    .focusRequester(tracklistGroupRequester)
+                    .focusProperties {
+                        left = gatefoldGroupRequester
+                    }
+                    .focusRestorer { firstTrackFocus },
                 contentPadding = PaddingValues(bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(7.dp),
             ) {
@@ -436,11 +435,15 @@ fun AlbumDetailScreen(
                             color = AmpColors.TextPrimary,
                         )
                         Spacer(Modifier.height(10.dp))
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        val moreFirstFocus = remember { FocusRequester() }
+                        LazyRow(
+                            modifier = Modifier.focusRestorer { moreFirstFocus },
+                            horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        ) {
                             itemsIndexed(
                                 items = moreByArtist,
                                 key = { idx, other -> "more_${idx}_${other.resolvedRatingKey}" },
-                            ) { _, other ->
+                            ) { idx, other ->
                                 AmpMediaCard(
                                     title = other.title,
                                     subtitle = other.year?.toString().orEmpty(),
@@ -448,6 +451,7 @@ fun AlbumDetailScreen(
                                     cardWidth = 144.dp,
                                     accentColor = accent,
                                     badgeText = other.year?.toString(),
+                                    modifier = if (idx == 0) Modifier.focusRequester(moreFirstFocus) else Modifier,
                                     onClick = { onOpenAlbum(other.resolvedRatingKey) },
                                     onQuickPlay = { onPlayAlbum(other.resolvedRatingKey) },
                                     onContextMenu = { onShowAlbumMenu(other) },
@@ -466,11 +470,15 @@ fun AlbumDetailScreen(
                             color = AmpColors.TextPrimary,
                         )
                         Spacer(Modifier.height(10.dp))
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        val simFirstFocus = remember { FocusRequester() }
+                        LazyRow(
+                            modifier = Modifier.focusRestorer { simFirstFocus },
+                            horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        ) {
                             itemsIndexed(
                                 items = similarAlbums,
                                 key = { idx, sim -> "sim_${idx}_${sim.resolvedRatingKey}" },
-                            ) { _, sim ->
+                            ) { idx, sim ->
                                 AmpMediaCard(
                                     title = sim.title,
                                     subtitle = sim.parentTitle ?: sim.year?.toString().orEmpty(),
@@ -478,6 +486,7 @@ fun AlbumDetailScreen(
                                     cardWidth = 144.dp,
                                     accentColor = accent,
                                     badgeText = sim.year?.toString(),
+                                    modifier = if (idx == 0) Modifier.focusRequester(simFirstFocus) else Modifier,
                                     onClick = { onOpenAlbum(sim.resolvedRatingKey) },
                                     onQuickPlay = { onPlayAlbum(sim.resolvedRatingKey) },
                                     onContextMenu = { onShowAlbumMenu(sim) },

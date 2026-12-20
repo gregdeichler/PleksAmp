@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import java.util.Locale
@@ -16,20 +17,61 @@ import java.util.UUID
 import kotlin.random.Random
 
 private val Context.ampDataStore by preferencesDataStore(name = "amptv_prefs")
+private val Context.ampCursorDataStore by preferencesDataStore(name = "amptv_cursor")
+
+data class PlaybackCursor(
+    val queueIndex: Int = 0,
+    val positionMs: Long = 0L,
+    val djMode: DjMode = DjMode.OFF,
+)
 
 enum class VisualizerMode(val label: String) {
-    VINYL("Vinyl Stage"),
-    VU_METERS("VU Meters"),
-    SPECTRUM("Spectrum"),
-    WAVEFORM("Soundwave"),
+    VINYL("Reference Turntable"),
+    HALO("Harmonic Halo"),
+    VU_METERS("Mastering VU"),
+    SPECTRUM("Studio RTA"),
+    AURORA("Silk Aurora"),
+    WAVEFORM("Stereo Scope"),
     OFF("Gallery");
 
-    fun next(): VisualizerMode = when (this) {
-        VINYL -> VU_METERS
-        VU_METERS -> SPECTRUM
-        SPECTRUM -> WAVEFORM
-        WAVEFORM -> OFF
-        OFF -> VINYL
+    val needsFullSpectrum: Boolean
+        get() = this == HALO || this == VU_METERS || this == SPECTRUM || this == AURORA || this == WAVEFORM
+
+    fun next(): VisualizerMode = entries[(ordinal + 1) % entries.size]
+
+    companion object {
+        fun fromStoredName(raw: String?): VisualizerMode {
+            if (raw.isNullOrBlank()) return VINYL
+            return entries.firstOrNull { it.name == raw } ?: VINYL
+        }
+    }
+}
+
+enum class VuMeterTheme(val label: String) {
+    ALBUM_ADAPTIVE("Album Glass"),
+    MCINTOSH_CYAN("McIntosh Blue"),
+    NAGRA_TUNGSTEN("Nagra Tungsten");
+
+    fun next(): VuMeterTheme = entries[(ordinal + 1) % entries.size]
+
+    companion object {
+        fun fromStoredName(raw: String?): VuMeterTheme =
+            entries.firstOrNull { it.name == raw } ?: ALBUM_ADAPTIVE
+    }
+}
+
+enum class CinemaTimeoutOption(val delayMs: Long, val label: String) {
+    SEC_30(30_000L, "30s"),
+    MIN_1(60_000L, "1m"),
+    MIN_2(120_000L, "2m"),
+    MIN_5(300_000L, "5m"),
+    OFF(0L, "Off");
+
+    fun next(): CinemaTimeoutOption = entries[(ordinal + 1) % entries.size]
+
+    companion object {
+        fun fromDelayMs(delayMs: Long): CinemaTimeoutOption =
+            entries.firstOrNull { it.delayMs == delayMs } ?: MIN_1
     }
 }
 
@@ -113,6 +155,9 @@ data class AmpSession(
     val sweetFadesEnabled: Boolean,
     val ambientModeEnabled: Boolean,
     val visualizerMode: VisualizerMode,
+    val vuMeterTheme: VuMeterTheme = VuMeterTheme.ALBUM_ADAPTIVE,
+    val cinemaTimeout: CinemaTimeoutOption = CinemaTimeoutOption.MIN_1,
+    val cinemaLyricsEnabled: Boolean = true,
     val pureDirectEnabled: Boolean = true,
     val eqPreset: EqPreset = EqPreset.FLAT,
     val customEqBandsDb: List<Float> = List(10) { 0f },
@@ -171,6 +216,9 @@ class AuthStore(private val context: Context) {
         val SWEET_FADES = booleanPreferencesKey("sweet_fades")
         val AMBIENT_MODE = booleanPreferencesKey("ambient_mode")
         val VISUALIZER_MODE = stringPreferencesKey("visualizer_mode")
+        val VU_METER_THEME = stringPreferencesKey("vu_meter_theme")
+        val CINEMA_TIMEOUT_MS = longPreferencesKey("cinema_timeout_ms")
+        val CINEMA_LYRICS_ENABLED = booleanPreferencesKey("cinema_lyrics_enabled")
         val PURE_DIRECT = booleanPreferencesKey("pure_direct")
         val EQ_PRESET = stringPreferencesKey("eq_preset")
         val CUSTOM_EQ_BANDS = stringPreferencesKey("custom_eq_bands")
@@ -205,8 +253,11 @@ class AuthStore(private val context: Context) {
     }
 
     val sessionFlow: Flow<AmpSession> = context.ampDataStore.data.map { prefs ->
-        val viz = prefs[Keys.VISUALIZER_MODE]?.let { runCatching { VisualizerMode.valueOf(it) }.getOrNull() }
-            ?: VisualizerMode.VINYL
+        val viz = VisualizerMode.fromStoredName(prefs[Keys.VISUALIZER_MODE])
+        val vuTheme = VuMeterTheme.fromStoredName(prefs[Keys.VU_METER_THEME])
+        val cinemaTimeout = prefs[Keys.CINEMA_TIMEOUT_MS]?.let { CinemaTimeoutOption.fromDelayMs(it) }
+            ?: if (prefs[Keys.AMBIENT_MODE] ?: true) CinemaTimeoutOption.MIN_1 else CinemaTimeoutOption.OFF
+        val cinemaLyrics = prefs[Keys.CINEMA_LYRICS_ENABLED] ?: true
         val preset = prefs[Keys.EQ_PRESET]?.let { runCatching { EqPreset.valueOf(it) }.getOrNull() }
             ?: EqPreset.FLAT
         val customBands = prefs[Keys.CUSTOM_EQ_BANDS]
@@ -214,8 +265,6 @@ class AuthStore(private val context: Context) {
             ?.mapNotNull { it.toFloatOrNull()?.coerceIn(-12f, 12f) }
             ?.takeIf { it.size == 10 }
             ?: List(10) { 0f }
-        val savedDj = prefs[Keys.SAVED_DJ_MODE]?.let { runCatching { DjMode.valueOf(it) }.getOrNull() }
-            ?: DjMode.OFF
         val legacySweetFades = prefs[Keys.SWEET_FADES] ?: false
         val crossfadeOpt = prefs[Keys.CROSSFADE_SECONDS]?.let { CrossfadeOption.fromSeconds(it) }
             ?: if (legacySweetFades) CrossfadeOption.AUTO_RAMP else CrossfadeOption.OFF
@@ -233,14 +282,18 @@ class AuthStore(private val context: Context) {
             isLocalConnection = prefs[Keys.IS_LOCAL] ?: false,
             loudnessLevelingEnabled = prefs[Keys.LOUDNESS_LEVELING] ?: false,
             sweetFadesEnabled = crossfadeOpt != CrossfadeOption.OFF,
-            ambientModeEnabled = prefs[Keys.AMBIENT_MODE] ?: true,
+            ambientModeEnabled = cinemaTimeout != CinemaTimeoutOption.OFF,
             visualizerMode = viz,
+            vuMeterTheme = vuTheme,
+            cinemaTimeout = cinemaTimeout,
+            cinemaLyricsEnabled = cinemaLyrics,
             pureDirectEnabled = prefs[Keys.PURE_DIRECT] ?: true,
             eqPreset = preset,
             customEqBandsDb = customBands,
-            savedQueueIndex = prefs[Keys.SAVED_QUEUE_INDEX] ?: 0,
-            savedQueuePositionMs = prefs[Keys.SAVED_QUEUE_POS_MS] ?: 0L,
-            savedDjMode = savedDj,
+            // Cursor lives in isolated ampCursorDataStore so periodic saves never trigger sessionFlow storms
+            savedQueueIndex = 0,
+            savedQueuePositionMs = 0L,
+            savedDjMode = DjMode.OFF,
             replayGainPreampDb = (prefs[Keys.RG_PREAMP_DB] ?: 0f).coerceIn(-6f, 6f),
             stereoBalance = (prefs[Keys.STEREO_BALANCE] ?: 0f).coerceIn(-1f, 1f),
             monoDownmixEnabled = prefs[Keys.MONO_DOWNMIX] ?: false,
@@ -266,7 +319,7 @@ class AuthStore(private val context: Context) {
             dismissedUpdateVersion = prefs[Keys.DISMISSED_UPDATE_VERSION] ?: "",
             updateCheckOnLaunch = prefs[Keys.UPDATE_CHECK_ON_LAUNCH] ?: true,
         )
-    }
+    }.distinctUntilChanged()
 
     suspend fun ensureClientId(): String {
         val current = context.ampDataStore.data.first()[Keys.CLIENT_ID]
@@ -344,11 +397,30 @@ class AuthStore(private val context: Context) {
     }
 
     suspend fun setAmbientMode(enabled: Boolean) {
-        context.ampDataStore.edit { it[Keys.AMBIENT_MODE] = enabled }
+        val next = if (enabled) CinemaTimeoutOption.MIN_1 else CinemaTimeoutOption.OFF
+        context.ampDataStore.edit {
+            it[Keys.AMBIENT_MODE] = enabled
+            it[Keys.CINEMA_TIMEOUT_MS] = next.delayMs
+        }
+    }
+
+    suspend fun setCinemaTimeout(option: CinemaTimeoutOption) {
+        context.ampDataStore.edit {
+            it[Keys.CINEMA_TIMEOUT_MS] = option.delayMs
+            it[Keys.AMBIENT_MODE] = option != CinemaTimeoutOption.OFF
+        }
+    }
+
+    suspend fun setCinemaLyricsEnabled(enabled: Boolean) {
+        context.ampDataStore.edit { it[Keys.CINEMA_LYRICS_ENABLED] = enabled }
     }
 
     suspend fun setVisualizerMode(mode: VisualizerMode) {
         context.ampDataStore.edit { it[Keys.VISUALIZER_MODE] = mode.name }
+    }
+
+    suspend fun setVuMeterTheme(theme: VuMeterTheme) {
+        context.ampDataStore.edit { it[Keys.VU_METER_THEME] = theme.name }
     }
 
     suspend fun setPureDirect(enabled: Boolean) {
@@ -453,14 +525,37 @@ class AuthStore(private val context: Context) {
     }
 
     suspend fun savePlaybackCursor(index: Int, positionMs: Long, djMode: DjMode) {
-        context.ampDataStore.edit {
+        context.ampCursorDataStore.edit {
             it[Keys.SAVED_QUEUE_INDEX] = index.coerceAtLeast(0)
             it[Keys.SAVED_QUEUE_POS_MS] = positionMs.coerceAtLeast(0L)
             it[Keys.SAVED_DJ_MODE] = djMode.name
         }
     }
 
+    suspend fun readPlaybackCursor(): PlaybackCursor {
+        val cursorPrefs = context.ampCursorDataStore.data.first()
+        if (cursorPrefs.contains(Keys.SAVED_QUEUE_INDEX) || cursorPrefs.contains(Keys.SAVED_QUEUE_POS_MS)) {
+            return PlaybackCursor(
+                queueIndex = cursorPrefs[Keys.SAVED_QUEUE_INDEX] ?: 0,
+                positionMs = cursorPrefs[Keys.SAVED_QUEUE_POS_MS] ?: 0L,
+                djMode = cursorPrefs[Keys.SAVED_DJ_MODE]?.let { runCatching { DjMode.valueOf(it) }.getOrNull() } ?: DjMode.OFF,
+            )
+        }
+        // Seamless fallback to legacy prefs stored inside amptv_prefs
+        val legacyPrefs = context.ampDataStore.data.first()
+        return PlaybackCursor(
+            queueIndex = legacyPrefs[Keys.SAVED_QUEUE_INDEX] ?: 0,
+            positionMs = legacyPrefs[Keys.SAVED_QUEUE_POS_MS] ?: 0L,
+            djMode = legacyPrefs[Keys.SAVED_DJ_MODE]?.let { runCatching { DjMode.valueOf(it) }.getOrNull() } ?: DjMode.OFF,
+        )
+    }
+
     suspend fun clearPlaybackCursor() {
+        context.ampCursorDataStore.edit {
+            it.remove(Keys.SAVED_QUEUE_INDEX)
+            it.remove(Keys.SAVED_QUEUE_POS_MS)
+            it.remove(Keys.SAVED_DJ_MODE)
+        }
         context.ampDataStore.edit {
             it.remove(Keys.SAVED_QUEUE_INDEX)
             it.remove(Keys.SAVED_QUEUE_POS_MS)

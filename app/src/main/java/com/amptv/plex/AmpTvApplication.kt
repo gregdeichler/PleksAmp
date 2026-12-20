@@ -93,7 +93,7 @@ class AmpTvApplication : Application() {
         }
         streamOkHttpClient = OkHttpClient.Builder()
             .dispatcher(streamDispatcher)
-            .connectionPool(ConnectionPool(4, 30, TimeUnit.SECONDS))
+            .connectionPool(ConnectionPool(6, 2, TimeUnit.MINUTES))
             .addInterceptor(
                 PlexHeaderInterceptor(
                     clientIdProvider = {
@@ -108,7 +108,8 @@ class AmpTvApplication : Application() {
             )
             .retryOnConnectionFailure(true)
             .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .callTimeout(0, TimeUnit.SECONDS)
             .build()
 
         updateOkHttpClient = apiOkHttpClient.newBuilder()

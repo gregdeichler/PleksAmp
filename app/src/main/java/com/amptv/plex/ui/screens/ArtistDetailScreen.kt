@@ -5,6 +5,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -44,11 +45,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -76,6 +81,7 @@ private enum class DiscographySort(val label: String) {
     AZ("A–Z"),
 }
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun ArtistDetailScreen(
     session: AmpSession,
@@ -140,7 +146,7 @@ fun ArtistDetailScreen(
     val primaryGlow by animateColorAsState(palette.primary, tween(600), label = "artistGlow")
 
     if (loading) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Box(Modifier.fillMaxSize().focusable(), contentAlignment = Alignment.Center) {
             CircularProgressIndicator(color = AmpColors.Amber)
         }
         return
@@ -197,9 +203,14 @@ fun ArtistDetailScreen(
         data.similarArtists.ifEmpty { sonicSimilarArtists }
     }
 
+    val backButtonFocus = remember { FocusRequester() }
     val primaryFocus = remember { FocusRequester() }
-    LaunchedEffect(artistRatingKey) {
-        runCatching { primaryFocus.requestFocus() }
+    val selectedSortFocus = remember { FocusRequester() }
+    LaunchedEffect(artistRatingKey, loading) {
+        if (!loading) {
+            withFrameNanos {}
+            runCatching { primaryFocus.requestFocus() }
+        }
     }
 
     Box(
@@ -255,6 +266,9 @@ fun ArtistDetailScreen(
                             icon = Icons.AutoMirrored.Rounded.ArrowBack,
                             compact = true,
                             accentColor = accent,
+                            modifier = Modifier
+                                .focusRequester(backButtonFocus)
+                                .focusProperties { down = primaryFocus },
                             onClick = onBack,
                         )
 
@@ -316,7 +330,9 @@ fun ArtistDetailScreen(
                                         compact = true,
                                         selected = true,
                                         accentColor = accent,
-                                        modifier = Modifier.focusRequester(primaryFocus),
+                                        modifier = Modifier
+                                            .focusRequester(primaryFocus)
+                                            .focusProperties { up = backButtonFocus },
                                         onClick = {
                                             if (topTracks.isNotEmpty()) {
                                                 onPlayTracks(topTracks, 0, false)
@@ -380,7 +396,7 @@ fun ArtistDetailScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 28.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
@@ -390,7 +406,7 @@ fun ArtistDetailScreen(
                         )
                         if (topTracks.size > 5) {
                             AmpPillButton(
-                                label = if (showAllTopTracks) "Show Top 5" else "Show More (${topTracks.size.coerceAtMost(15)})",
+                                label = if (showAllTopTracks) "Show More (${topTracks.size.coerceAtMost(15)})" else "Show Top 5",
                                 compact = true,
                                 accentColor = accent,
                                 onClick = { showAllTopTracks = !showAllTopTracks },
@@ -441,6 +457,7 @@ fun ArtistDetailScreen(
                         }
                         Spacer(Modifier.height(10.dp))
                         LazyRow(
+                            modifier = Modifier.focusRestorer(),
                             contentPadding = PaddingValues(horizontal = 28.dp),
                             horizontalArrangement = Arrangement.spacedBy(16.dp),
                         ) {
@@ -510,25 +527,30 @@ fun ArtistDetailScreen(
 
             if (sortedAlbums.isNotEmpty()) {
                 item(key = "discography_header") {
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 28.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
                             text = "Discography (${sortedAlbums.size})",
                             style = MaterialTheme.typography.headlineMedium,
                             color = AmpColors.TextPrimary,
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        // Left-aligned sort bar so vertical D-pad hits it effortlessly from Popular Tracks or Album #1
+                        Row(
+                            modifier = Modifier.focusRestorer { selectedSortFocus },
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
                             DiscographySort.entries.forEach { option ->
+                                val isSel = discographySort == option
                                 AmpPillButton(
                                     label = option.label,
                                     compact = true,
-                                    selected = discographySort == option,
+                                    selected = isSel,
                                     accentColor = accent,
+                                    modifier = if (isSel) Modifier.focusRequester(selectedSortFocus) else Modifier,
                                     onClick = { discographySort = option },
                                 )
                             }
@@ -543,6 +565,7 @@ fun ArtistDetailScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .focusRestorer()
                             .padding(horizontal = 28.dp),
                         horizontalArrangement = Arrangement.spacedBy(18.dp),
                     ) {
@@ -577,6 +600,7 @@ fun ArtistDetailScreen(
                         )
                         Spacer(Modifier.height(12.dp))
                         LazyRow(
+                            modifier = Modifier.focusRestorer(),
                             contentPadding = PaddingValues(horizontal = 28.dp),
                             horizontalArrangement = Arrangement.spacedBy(18.dp),
                         ) {

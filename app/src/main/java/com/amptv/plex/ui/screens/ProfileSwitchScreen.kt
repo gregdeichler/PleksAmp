@@ -2,6 +2,7 @@ package com.amptv.plex.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,6 +34,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -56,10 +59,23 @@ fun ProfileSwitchScreen(
     var pinUser by remember { mutableStateOf<PlexHomeUser?>(null) }
     var pinDigits by remember { mutableStateOf("") }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    val firstUserFocus = remember { FocusRequester() }
+    val pinDigit1Focus = remember { FocusRequester() }
 
     LaunchedEffect(Unit) {
         users = repository.getHomeUsers()
         loading = false
+    }
+
+    LaunchedEffect(loading, pinUser, users.size) {
+        if (!loading) {
+            kotlinx.coroutines.delay(50L)
+            if (pinUser != null) {
+                runCatching { pinDigit1Focus.requestFocus() }
+            } else if (users.isNotEmpty()) {
+                runCatching { firstUserFocus.requestFocus() }
+            }
+        }
     }
 
     fun performSwitch(user: PlexHomeUser, pin: String?) {
@@ -108,7 +124,7 @@ fun ProfileSwitchScreen(
         }
 
         if (loading) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Box(Modifier.fillMaxSize().focusable(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(color = AmpColors.Amber)
             }
             return
@@ -136,6 +152,7 @@ fun ProfileSwitchScreen(
                         rowDigits.forEach { digit ->
                             AmpPillButton(
                                 label = digit,
+                                modifier = if (digit == "1") Modifier.focusRequester(pinDigit1Focus) else Modifier,
                                 onClick = {
                                     if (pinDigits.length < 4) {
                                         val next = pinDigits + digit
@@ -166,11 +183,12 @@ fun ProfileSwitchScreen(
             )
         } else {
             Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-                users.forEach { user ->
+                users.forEachIndexed { idx, user ->
                     var focused by remember { mutableStateOf(false) }
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
+                            .then(if (idx == 0) Modifier.focusRequester(firstUserFocus) else Modifier)
                             .onFocusChanged { focused = it.isFocused }
                             .clickable {
                                 if (user.isProtected) {

@@ -3,6 +3,7 @@ package com.amptv.plex.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -46,9 +47,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -109,10 +113,57 @@ fun FolderDetailScreen(
     var retryTick by remember { mutableIntStateOf(0) }
 
     var isEditingPlaylist by remember { mutableStateOf(false) }
+    var wasEditingPlaylist by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
+    var wasShowingRename by remember { mutableStateOf(false) }
     var showDeleteDialog by remember { mutableStateOf(false) }
+    var wasShowingDelete by remember { mutableStateOf(false) }
     var armedPlaylistItemId by remember { mutableStateOf<Long?>(null) }
     var preArmSnapshot by remember { mutableStateOf<List<PlexMetadata>>(emptyList()) }
+
+    val primaryPlayFocus = remember { FocusRequester() }
+    val editBtnFocus = remember { FocusRequester() }
+    val doneBtnFocus = remember { FocusRequester() }
+    val renameBtnFocus = remember { FocusRequester() }
+    val deleteBtnFocus = remember { FocusRequester() }
+    val retryFocus = remember { FocusRequester() }
+    val removeRequesters = remember { mutableMapOf<Long, FocusRequester>() }
+
+    LaunchedEffect(entries) {
+        val live = entries.mapNotNullTo(hashSetOf()) { it.playlistItemID }
+        removeRequesters.keys.retainAll(live)
+    }
+    LaunchedEffect(loading, errorMessage) {
+        if (!loading) {
+            withFrameNanos {}
+            if (errorMessage != null) {
+                runCatching { retryFocus.requestFocus() }
+            } else {
+                runCatching { primaryPlayFocus.requestFocus() }
+            }
+        }
+    }
+    LaunchedEffect(isEditingPlaylist) {
+        if (wasEditingPlaylist != isEditingPlaylist) {
+            withFrameNanos {}
+            runCatching { if (isEditingPlaylist) doneBtnFocus.requestFocus() else editBtnFocus.requestFocus() }
+        }
+        wasEditingPlaylist = isEditingPlaylist
+    }
+    LaunchedEffect(showRenameDialog) {
+        if (wasShowingRename && !showRenameDialog) {
+            withFrameNanos {}
+            runCatching { renameBtnFocus.requestFocus() }
+        }
+        wasShowingRename = showRenameDialog
+    }
+    LaunchedEffect(showDeleteDialog) {
+        if (wasShowingDelete && !showDeleteDialog) {
+            withFrameNanos {}
+            runCatching { deleteBtnFocus.requestFocus() }
+        }
+        wasShowingDelete = showDeleteDialog
+    }
 
     BackHandler(enabled = armedPlaylistItemId != null) {
         if (preArmSnapshot.isNotEmpty()) {
@@ -267,6 +318,7 @@ fun FolderDetailScreen(
                         icon = Icons.Rounded.Check,
                         compact = true,
                         selected = true,
+                        modifier = Modifier.focusRequester(doneBtnFocus),
                         onClick = {
                             armedPlaylistItemId = null
                             isEditingPlaylist = false
@@ -276,6 +328,7 @@ fun FolderDetailScreen(
                         label = "Rename",
                         icon = Icons.Rounded.Edit,
                         compact = true,
+                        modifier = Modifier.focusRequester(renameBtnFocus),
                         onClick = { showRenameDialog = true },
                     )
                     AmpPillButton(
@@ -283,6 +336,7 @@ fun FolderDetailScreen(
                         icon = Icons.Rounded.Delete,
                         compact = true,
                         accentColor = AmpColors.ErrorSoft,
+                        modifier = Modifier.focusRequester(deleteBtnFocus),
                         onClick = { showDeleteDialog = true },
                     )
                 } else {
@@ -292,6 +346,7 @@ fun FolderDetailScreen(
                             icon = Icons.Rounded.PlayArrow,
                             compact = true,
                             selected = true,
+                            modifier = Modifier.focusRequester(primaryPlayFocus),
                             onClick = { resolvePlayableTracks { onPlayTracks(it, 0, false) } },
                         )
                         AmpPillButton(
@@ -318,6 +373,7 @@ fun FolderDetailScreen(
                             label = "Edit Playlist",
                             icon = Icons.Rounded.Edit,
                             compact = true,
+                            modifier = Modifier.focusRequester(editBtnFocus),
                             onClick = { isEditingPlaylist = true },
                         )
                     }
@@ -329,7 +385,7 @@ fun FolderDetailScreen(
 
         when {
             loading -> {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Box(Modifier.fillMaxSize().focusable(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(color = AmpColors.Amber)
                 }
             }
@@ -353,6 +409,7 @@ fun FolderDetailScreen(
                                 label = "Retry",
                                 icon = Icons.Rounded.Refresh,
                                 selected = true,
+                                modifier = Modifier.focusRequester(retryFocus),
                                 onClick = { retryTick++ },
                             )
                             AmpPillButton(
@@ -406,11 +463,13 @@ fun FolderDetailScreen(
                             val itemId = item.playlistItemID
                             if (isEditingPlaylist && canEditPlaylist) {
                                 val armed = itemId != null && armedPlaylistItemId == itemId
+                                val removeRequester = itemId?.let { removeRequesters.getOrPut(it) { FocusRequester() } }
                                 EditablePlaylistTrackRow(
                                     position = idx + 1,
                                     track = item,
                                     armed = armed,
                                     canReorder = itemId != null,
+                                    removeFocusRequester = removeRequester,
                                     onToggleArm = {
                                         if (itemId == null) return@EditablePlaylistTrackRow
                                         if (armed) {
@@ -435,7 +494,20 @@ fun FolderDetailScreen(
                                         val plId = targetKey ?: return@EditablePlaylistTrackRow
                                         if (itemId != null) {
                                             val prevList = entries
-                                            entries = entries.filterNot { it.playlistItemID == itemId }
+                                            val remaining = entries.filterNot { it.playlistItemID == itemId }
+                                            // Two-phase pre-removal focus transfer
+                                            if (remaining.isEmpty()) {
+                                                runCatching { doneBtnFocus.requestFocus() }
+                                            } else {
+                                                val neighborIdx = if (idx < remaining.size) idx else remaining.lastIndex
+                                                val neighborId = remaining[neighborIdx].playlistItemID
+                                                if (neighborId != null) {
+                                                    runCatching { removeRequesters[neighborId]?.requestFocus() }
+                                                } else {
+                                                    runCatching { doneBtnFocus.requestFocus() }
+                                                }
+                                            }
+                                            entries = remaining
                                             scope.launch {
                                                 val ok = repository.removePlaylistItem(plId, itemId)
                                                 if (!ok) {
@@ -528,6 +600,7 @@ private fun EditablePlaylistTrackRow(
     track: PlexMetadata,
     armed: Boolean,
     canReorder: Boolean,
+    removeFocusRequester: FocusRequester? = null,
     onToggleArm: () -> Unit,
     onMoveDelta: (Int) -> Unit,
     onRemove: () -> Unit,
@@ -615,7 +688,12 @@ private fun EditablePlaylistTrackRow(
         }
 
         if (!armed) {
-            FolderQueueChip(icon = Icons.Rounded.Delete, label = "Remove", onClick = onRemove)
+            FolderQueueChip(
+                icon = Icons.Rounded.Delete,
+                label = "Remove",
+                modifier = if (removeFocusRequester != null) Modifier.focusRequester(removeFocusRequester) else Modifier,
+                onClick = onRemove,
+            )
         }
     }
 }
@@ -772,11 +850,12 @@ private fun ContainerTrackRow(
 private fun FolderQueueChip(
     icon: ImageVector,
     label: String,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
     Surface(
-        modifier = Modifier
+        modifier = modifier
             .onFocusChanged { focused = it.isFocused }
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(10.dp),

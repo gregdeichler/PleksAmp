@@ -14,6 +14,7 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
@@ -25,23 +26,26 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
+import okhttp3.OkHttpClient
 import java.nio.ByteBuffer
+import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
 /**
  * Silent, zero-AudioTrack Media3 AudioSink for analyzing audio in Hardware Offload / Dolby
  * Bitstream modes without opening an Android AudioTrack, touching AudioFlinger, or emitting sound.
  *
- * Accepts only decoded linear PCM (so ExoPlayer/FFmpeg always decodes the stream silently) and
- * paces each PCM buffer against the main player's real hardware playback clock before feeding it
- * into [ReplayGainAudioProcessor] (configured read-only with Pure Direct bypass + visualizer tap)
- * to drive real-time VU Meters, 32-band Spectrum, and Soundwave via [AudioSpectrumBus].
+ * Uses a 250ms lookahead window pushing decoded PCM + presentation timestamps into a dedicated
+ * timed-mode [PcmAnalysisWorker], populating [AudioSpectrumBus]'s timestamped ring queue for
+ * jitter-free 60 fps interpolation synchronized to the real speaker clock.
  */
 @OptIn(UnstableApi::class)
 class SilentAnalysisAudioSink(
     private val masterPositionUsProvider: () -> Long,
     private val masterPlayingProvider: () -> Boolean,
-    private val analyzer: ReplayGainAudioProcessor = ReplayGainAudioProcessor(),
+    private val analyzer: ReplayGainAudioProcessor = ReplayGainAudioProcessor(timedMode = true),
 ) : AudioSink {
 
     private var listener: AudioSink.Listener? = null
@@ -127,7 +131,7 @@ class SilentAnalysisAudioSink(
         val bufferMediaUs = presentationTimeUs - outputStreamOffsetUs
         val masterMediaUs = masterPositionUsProvider()
 
-        // Buffer is ahead of the real speakers: hold so ExoPlayer throttles decoding cleanly.
+        // 250ms lookahead buffer feeds timestamped ring queue smoothly without tight 10ms polling
         if (bufferMediaUs > masterMediaUs + AHEAD_WINDOW_US) {
             return false
         }
@@ -140,6 +144,7 @@ class SilentAnalysisAudioSink(
         }
 
         if (configuredFormat != AudioProcessor.AudioFormat.NOT_SET) {
+            analyzer.setCapturePresentationTimeUs(bufferMediaUs.coerceAtLeast(0L))
             analyzer.queueInput(buffer)
             val out = analyzer.output
             if (out.hasRemaining()) {
@@ -198,7 +203,7 @@ class SilentAnalysisAudioSink(
 
     override fun pause() {
         playing = false
-        AudioSpectrumBus.reset()
+        AudioSpectrumBus.clearTimedQueue()
     }
 
     override fun flush() {
@@ -218,11 +223,12 @@ class SilentAnalysisAudioSink(
 
     override fun release() {
         reset()
+        analyzer.releaseAnalyzer()
     }
 
     companion object {
-        const val AHEAD_WINDOW_US = 35_000L
-        const val BEHIND_SKIP_US = 220_000L
+        const val AHEAD_WINDOW_US = 250_000L
+        const val BEHIND_SKIP_US = 300_000L
 
         fun isSupportedLinearPcm(encoding: Int): Boolean =
             encoding == C.ENCODING_PCM_16BIT ||
@@ -232,57 +238,78 @@ class SilentAnalysisAudioSink(
     }
 }
 
+private data class ClockAnchor(
+    val posMs: Long = 0L,
+    val elapsedMs: Long = 0L,
+    val playing: Boolean = false,
+)
+
 /**
  * Coordinates a lightweight, silent shadow ExoPlayer whenever audio output bypasses the Android
  * PCM AudioProcessor chain (Hardware Offload or Dolby Digital AC-3 bitstream) and the user has
- * enabled VU Meters, 32-Band Spectrum, or Soundwave.
+ * enabled a full-spectrum visualizer mode.
  *
- * The main audio ExoPlayer never gets any extra AudioProcessors or restarts; this shadow decoder
- * shares no AudioTrack and requests no AudioFocus.
+ * Uses an isolated OkHttpClient / ConnectionPool so shadow analysis never contends with or
+ * causes socket eviction on the main lossless playback stream.
  */
 @OptIn(UnstableApi::class)
 class OffloadVisualizerEngine(
     private val context: Context,
-    private val mediaSourceFactory: DefaultMediaSourceFactory,
+    baseStreamClient: OkHttpClient,
     private val mainPlayer: ExoPlayer,
     private val scope: CoroutineScope,
 ) {
+    private val isolatedOkHttpClient: OkHttpClient = baseStreamClient.newBuilder()
+        .connectionPool(ConnectionPool(2, 60, TimeUnit.SECONDS))
+        .dispatcher(
+            Dispatcher().apply {
+                maxRequests = 4
+                maxRequestsPerHost = 2
+            }
+        )
+        .build()
+
+    private val shadowMediaSourceFactory = DefaultMediaSourceFactory(context)
+        .setDataSourceFactory(OkHttpDataSource.Factory(isolatedOkHttpClient))
+
     private var shadowPlayer: ExoPlayer? = null
     private var syncJob: Job? = null
     private var active: Boolean = false
     private var loadedUri: String? = null
+    private var wasMainPlaying: Boolean = false
 
     @Volatile
-    private var anchorPosMs: Long = 0L
-
-    @Volatile
-    private var anchorElapsedMs: Long = 0L
-
-    @Volatile
-    private var anchorPlaying: Boolean = false
+    private var clockAnchor: ClockAnchor = ClockAnchor()
 
     private fun currentMasterPositionUs(): Long {
-        val elapsedDeltaMs = if (anchorPlaying && anchorElapsedMs > 0L) {
-            (SystemClock.elapsedRealtime() - anchorElapsedMs).coerceIn(0L, 600L)
+        val anchor = clockAnchor
+        val elapsedDeltaMs = if (anchor.playing && anchor.elapsedMs > 0L) {
+            (SystemClock.elapsedRealtime() - anchor.elapsedMs).coerceIn(0L, 650L)
         } else {
             0L
         }
-        return (anchorPosMs + elapsedDeltaMs).coerceAtLeast(0L) * 1_000L
+        return (anchor.posMs + elapsedDeltaMs).coerceAtLeast(0L) * 1_000L
     }
 
     private fun updateAnchor(posMs: Long, isPlaying: Boolean) {
-        anchorPosMs = posMs.coerceAtLeast(0L)
-        anchorElapsedMs = SystemClock.elapsedRealtime()
-        anchorPlaying = isPlaying
+        clockAnchor = ClockAnchor(
+            posMs = posMs.coerceAtLeast(0L),
+            elapsedMs = SystemClock.elapsedRealtime(),
+            playing = isPlaying,
+        )
     }
 
     fun setActive(enabled: Boolean) {
         if (active == enabled) return
         active = enabled
         if (!enabled) {
+            AudioSpectrumBus.offloadTimedMode = false
+            AudioSpectrumBus.offloadClockUsProvider = null
+            AudioSpectrumBus.clearTimedQueue()
             syncJob?.cancel()
             syncJob = null
-            anchorPlaying = false
+            clockAnchor = ClockAnchor()
+            wasMainPlaying = false
             loadedUri = null
             shadowPlayer?.run {
                 runCatching {
@@ -295,6 +322,8 @@ class OffloadVisualizerEngine(
             return
         }
 
+        AudioSpectrumBus.offloadClockUsProvider = ::currentMasterPositionUs
+        AudioSpectrumBus.offloadTimedMode = true
         ensureShadowPlayer()
         startSyncTicker()
         syncNow(forceSeek = true)
@@ -302,6 +331,7 @@ class OffloadVisualizerEngine(
 
     fun onMainPlayerMediaChanged() {
         if (!active) return
+        AudioSpectrumBus.clearTimedQueue()
         syncNow(forceSeek = true)
     }
 
@@ -312,6 +342,7 @@ class OffloadVisualizerEngine(
 
     fun onMainPlayerSeek(positionMs: Long) {
         if (!active) return
+        AudioSpectrumBus.clearTimedQueue()
         updateAnchor(positionMs, mainPlayer.isPlaying)
         val shadow = shadowPlayer ?: return
         if (loadedUri != null) {
@@ -324,7 +355,7 @@ class OffloadVisualizerEngine(
 
         val sink = SilentAnalysisAudioSink(
             masterPositionUsProvider = ::currentMasterPositionUs,
-            masterPlayingProvider = { anchorPlaying },
+            masterPlayingProvider = { clockAnchor.playing },
         )
         val renderersFactory = object : DefaultRenderersFactory(context) {
             override fun buildAudioSink(
@@ -337,7 +368,7 @@ class OffloadVisualizerEngine(
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
                 4_000,
-                10_000,
+                12_000,
                 500,
                 1_000,
             )
@@ -346,7 +377,7 @@ class OffloadVisualizerEngine(
             .build()
 
         val shadow = ExoPlayer.Builder(context, renderersFactory)
-            .setMediaSourceFactory(mediaSourceFactory)
+            .setMediaSourceFactory(shadowMediaSourceFactory)
             .setLoadControl(loadControl)
             .setAudioAttributes(AudioAttributes.DEFAULT, false)
             .setHandleAudioBecomingNoisy(false)
@@ -356,7 +387,7 @@ class OffloadVisualizerEngine(
         shadow.addListener(object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
                 Log.w("PleksAmp", "Silent visualizer analyzer error (non-fatal): ${error.errorCodeName}", error)
-                AudioSpectrumBus.reset()
+                AudioSpectrumBus.clearTimedQueue()
             }
         })
 
@@ -369,7 +400,7 @@ class OffloadVisualizerEngine(
         syncJob = scope.launch {
             while (isActive && active) {
                 syncNow(forceSeek = false)
-                delay(120L)
+                delay(250L)
             }
         }
     }
@@ -392,28 +423,35 @@ class OffloadVisualizerEngine(
                 shadow.playWhenReady = false
                 shadow.stop()
                 shadow.clearMediaItems()
+                AudioSpectrumBus.reset()
             }
-            AudioSpectrumBus.reset()
+            wasMainPlaying = false
             return
         }
 
         if (targetUri != loadedUri) {
             loadedUri = targetUri
+            AudioSpectrumBus.clearTimedQueue()
             shadow.setMediaItem(MediaItem.fromUri(targetUri), posMs)
             shadow.prepare()
         } else if (forceSeek || (isPlaying && shadow.playbackState == Player.STATE_READY && abs(shadow.currentPosition - posMs) > 1_500L)) {
+            AudioSpectrumBus.clearTimedQueue()
             shadow.seekTo(posMs)
         }
 
         if (shadow.playWhenReady != isPlaying) {
             shadow.playWhenReady = isPlaying
         }
-        if (!isPlaying) {
+        // Only reset on playing -> paused/stopped edge transition (no 120ms reset spam)
+        if (wasMainPlaying && !isPlaying) {
             AudioSpectrumBus.reset()
         }
+        wasMainPlaying = isPlaying
     }
 
     fun release() {
         setActive(false)
+        isolatedOkHttpClient.connectionPool.evictAll()
+        isolatedOkHttpClient.dispatcher.executorService.shutdown()
     }
 }

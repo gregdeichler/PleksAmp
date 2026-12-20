@@ -221,10 +221,12 @@ class CoreTests {
     @Test
     fun spectrumBus_tripleBufferPublishesWithoutOverlap() {
         AudioSpectrumBus.reset()
-        val (slot, frame) = AudioSpectrumBus.beginWrite()
+        val slot = AudioSpectrumBus.acquireWriteSlot()
+        val frame = AudioSpectrumBus.slotAt(slot)
         frame.bands[0] = 0.77f
         frame.leftVu = 0.64f
         frame.bassEnergy = 0.81f
+        frame.isLiveSignal = true
         AudioSpectrumBus.commitWrite(slot)
 
         val readBack = AudioSpectrumBus.read()
@@ -577,8 +579,12 @@ class CoreTests {
         eq.queueInput(input2)
         assertFalse("EQ boost should take effect immediately without configure()", orig2.contentEquals(drainBytes(eq)))
 
-        // Return to Pure Direct bypass -> immediately restores bit-exact output & clears filter delay state
+        // Return to Pure Direct bypass -> smoothly ramps dry over ~15ms then restores bit-exact output & clears state
         eq.bypass = true
+        // Feed >15ms (1024 frames @ 44.1 kHz ~= 23ms) to complete anti-click wet->dry crossfade ramp
+        val rampIn = makeStereoTestBuffer(frames = 1024)
+        eq.queueInput(rampIn)
+        drainBytes(eq)
         val input3 = makeStereoTestBuffer()
         val expected3 = ByteArray(input3.remaining()).also { input3.slice().get(it) }
         eq.queueInput(input3)
@@ -731,10 +737,10 @@ class CoreTests {
         val pausedBuf = makeSinePcmBuffer()
         assertFalse(sink.handleBuffer(pausedBuf, streamOffsetUs + masterPosUs, 1))
 
-        // Playing, but buffer is 100ms ahead -> refuses buffer
+        // Playing, but buffer is 350ms ahead (beyond 250ms lookahead window) -> refuses buffer
         masterPlaying = true
         val aheadBuf = makeSinePcmBuffer()
-        assertFalse(sink.handleBuffer(aheadBuf, streamOffsetUs + masterPosUs + 100_000L, 1))
+        assertFalse(sink.handleBuffer(aheadBuf, streamOffsetUs + masterPosUs + 350_000L, 1))
 
         // Buffer is 500ms behind -> consumes buffer without publishing stale FFT
         AudioSpectrumBus.reset()
@@ -743,14 +749,30 @@ class CoreTests {
         assertFalse(behindBuf.hasRemaining())
         assertEquals(0f, AudioSpectrumBus.read().energy, 0.0001f)
 
-        // In-window -> processes buffer and publishes non-zero VU & spectrum energy
-        val syncBuf = makeSinePcmBuffer()
-        assertTrue(sink.handleBuffer(syncBuf, streamOffsetUs + masterPosUs, 1))
-        assertFalse(syncBuf.hasRemaining())
-        val visual = AudioSpectrumBus.read()
-        assertTrue("Expected leftVu > 0", visual.leftVu > 0.01f)
-        assertTrue("Expected rightVu > 0", visual.rightVu > 0.01f)
-        assertTrue("Expected energy > 0", visual.energy > 0.01f)
-        sink.release()
+        // In-window -> processes buffer into timestamped queue and publishes non-zero VU & spectrum energy
+        AudioSpectrumBus.clearTimedQueue()
+        AudioSpectrumBus.offloadClockUsProvider = { masterPosUs }
+        AudioSpectrumBus.offloadTimedMode = true
+        try {
+            val syncBuf = makeSinePcmBuffer()
+            val syncBuf2 = makeSinePcmBuffer()
+            assertTrue(sink.handleBuffer(syncBuf, streamOffsetUs + masterPosUs, 1))
+            assertFalse(syncBuf.hasRemaining())
+            sink.handleBuffer(syncBuf2, streamOffsetUs + masterPosUs + 11_609L, 1)
+            val deadline = System.currentTimeMillis() + 600L
+            val visual = com.amptv.plex.audio.AudioVisualFrame()
+            while (visual.energy <= 0.01f && System.currentTimeMillis() < deadline) {
+                AudioSpectrumBus.sampleInto(visual)
+                if (visual.energy <= 0.01f) Thread.sleep(10L)
+            }
+            assertTrue("Expected leftVu > 0", visual.leftVu > 0.01f)
+            assertTrue("Expected rightVu > 0", visual.rightVu > 0.01f)
+            assertTrue("Expected energy > 0", visual.energy > 0.01f)
+        } finally {
+            AudioSpectrumBus.offloadTimedMode = false
+            AudioSpectrumBus.offloadClockUsProvider = null
+            AudioSpectrumBus.reset()
+            sink.release()
+        }
     }
 }

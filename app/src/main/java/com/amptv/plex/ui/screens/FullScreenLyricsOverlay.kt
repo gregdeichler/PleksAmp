@@ -6,6 +6,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,6 +38,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -55,6 +57,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import coil3.compose.AsyncImage
 import com.amptv.plex.audio.PlaybackController
 import com.amptv.plex.audio.PlaybackProgress
@@ -82,7 +86,10 @@ fun FullScreenLyricsOverlay(
     var followEnabled by remember { mutableStateOf(true) }
     var userBrowsing by remember { mutableStateOf(false) }
     var lastBrowseEventMs by remember { mutableLongStateOf(0L) }
+    var resumeBtnFocused by remember { mutableStateOf(false) }
+    var listHasFocus by remember { mutableStateOf(false) }
     val closeFocus = remember { FocusRequester() }
+    val followToggleFocus = remember { FocusRequester() }
     val activeFocus = remember { FocusRequester() }
 
     val activeIdx = remember(lyrics, progress.positionMs) {
@@ -90,26 +97,35 @@ fun FullScreenLyricsOverlay(
         else lyrics.indexOfLast { it.isTimed && it.timeMs <= progress.positionMs + 150L }
     }
 
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+    ) {
     BackHandler(onBack = onDismiss)
 
-    // Revert to AUTO_FOLLOWING after 6s idle while browsing
-    LaunchedEffect(userBrowsing, lastBrowseEventMs, followEnabled) {
-        if (userBrowsing && followEnabled) {
+    // Revert to AUTO_FOLLOWING after 6s idle while browsing (never while Resume button holds focus!)
+    LaunchedEffect(userBrowsing, lastBrowseEventMs, followEnabled, resumeBtnFocused) {
+        if (userBrowsing && followEnabled && !resumeBtnFocused) {
             delay(6_000L)
-            userBrowsing = false
+            if (!resumeBtnFocused) userBrowsing = false
         }
     }
 
-    LaunchedEffect(activeIdx, userBrowsing, followEnabled) {
-        if (!userBrowsing && followEnabled && activeIdx >= 0) {
+    // Never recycle a focused lyric line out from under D-pad focus
+    LaunchedEffect(activeIdx, userBrowsing, followEnabled, listHasFocus) {
+        if (!userBrowsing && followEnabled && activeIdx >= 0 && !listHasFocus) {
             runCatching { listState.animateScrollToItem(activeIdx.coerceAtLeast(0)) }
         }
     }
 
     LaunchedEffect(lyrics.isNotEmpty()) {
-        delay(80L)
+        withFrameNanos {}
+        delay(30L)
         if (lyrics.isNotEmpty()) {
-            runCatching { activeFocus.requestFocus() }
+            if (activeIdx > 0) runCatching { listState.scrollToItem(activeIdx) }
+            withFrameNanos {}
+            val focused = runCatching { activeFocus.requestFocus(); true }.getOrDefault(false)
+            if (!focused) runCatching { closeFocus.requestFocus() }
         } else {
             runCatching { closeFocus.requestFocus() }
         }
@@ -118,6 +134,13 @@ fun FullScreenLyricsOverlay(
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .focusGroup()
+            .onPreviewKeyEvent { ev ->
+                if (ev.type == KeyEventType.KeyDown && (ev.key == Key.DirectionLeft || ev.key == Key.DirectionRight)) {
+                    // Trap left/right edges so nothing ever escapes overlay
+                    false
+                } else false
+            }
             .background(
                 Brush.verticalGradient(
                     colors = listOf(
@@ -172,6 +195,7 @@ fun FullScreenLyricsOverlay(
                     compact = true,
                     selected = followEnabled,
                     accentColor = accent,
+                    modifier = Modifier.focusRequester(followToggleFocus),
                     onClick = {
                         followEnabled = !followEnabled
                         if (followEnabled) userBrowsing = false
@@ -210,6 +234,7 @@ fun FullScreenLyricsOverlay(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
+                            .onFocusChanged { listHasFocus = it.hasFocus }
                             .onPreviewKeyEvent { ev ->
                                 if (ev.type == KeyEventType.KeyDown &&
                                     (ev.key == Key.DirectionUp || ev.key == Key.DirectionDown)
@@ -314,10 +339,17 @@ fun FullScreenLyricsOverlay(
                         icon = Icons.Rounded.LockOpen,
                         compact = true,
                         accentColor = accent,
-                        onClick = { userBrowsing = false },
+                        modifier = Modifier.onFocusChanged { resumeBtnFocused = it.isFocused },
+                        onClick = {
+                            val ok = runCatching { activeFocus.requestFocus(); true }.getOrDefault(false)
+                            if (!ok) runCatching { followToggleFocus.requestFocus() }
+                            resumeBtnFocused = false
+                            userBrowsing = false
+                        },
                     )
                 }
             }
         }
+    }
     }
 }

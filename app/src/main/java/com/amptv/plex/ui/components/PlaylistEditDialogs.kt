@@ -2,6 +2,7 @@ package com.amptv.plex.ui.components
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,8 +19,6 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -28,15 +27,18 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.amptv.plex.ui.theme.AmpColors
+import kotlinx.coroutines.delay
 
 @Composable
 fun RenamePlaylistDialog(
@@ -47,18 +49,21 @@ fun RenamePlaylistDialog(
 ) {
     var title by remember(currentTitle) { mutableStateOf(currentTitle) }
     val saveFocus = remember { FocusRequester() }
-    LaunchedEffect(Unit) {
-        runCatching { saveFocus.requestFocus() }
-    }
 
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
+        LaunchedEffect(Unit) {
+            withFrameNanos {}
+            delay(30L)
+            runCatching { saveFocus.requestFocus() }
+        }
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color(0xC8040508)),
+                .background(Color(0xC8040508))
+                .focusGroup(),
             contentAlignment = Alignment.Center,
         ) {
             Surface(
@@ -75,20 +80,13 @@ fun RenamePlaylistDialog(
                         color = AmpColors.TextPrimary,
                     )
                     Spacer(Modifier.height(14.dp))
-                    OutlinedTextField(
+                    AmpTvTextField(
                         value = title,
                         onValueChange = { title = it },
-                        singleLine = true,
-                        placeholder = { Text("Playlist name", color = AmpColors.TextMuted) },
-                        shape = RoundedCornerShape(12.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = accentColor,
-                            unfocusedBorderColor = AmpColors.Divider,
-                            focusedTextColor = AmpColors.TextPrimary,
-                            unfocusedTextColor = AmpColors.TextPrimary,
-                            focusedContainerColor = AmpColors.Surface,
-                            unfocusedContainerColor = AmpColors.Surface,
-                        ),
+                        placeholder = "Playlist name",
+                        accentColor = accentColor,
+                        imeAction = ImeAction.Done,
+                        onImeSubmit = { runCatching { saveFocus.requestFocus() } },
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Spacer(Modifier.height(18.dp))
@@ -129,18 +127,21 @@ fun DeletePlaylistConfirmDialog(
 ) {
     // Cancel is focused by default for destructive safety on TV remote!
     val cancelFocus = remember { FocusRequester() }
-    LaunchedEffect(Unit) {
-        runCatching { cancelFocus.requestFocus() }
-    }
 
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
+        LaunchedEffect(Unit) {
+            withFrameNanos {}
+            delay(30L)
+            runCatching { cancelFocus.requestFocus() }
+        }
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color(0xC8040508)),
+                .background(Color(0xC8040508))
+                .focusGroup(),
             contentAlignment = Alignment.Center,
         ) {
             Surface(

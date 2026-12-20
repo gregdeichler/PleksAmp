@@ -3,6 +3,7 @@ package com.amptv.plex.ui.components
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -35,6 +37,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -50,6 +53,7 @@ import com.amptv.plex.data.repository.PlexRepository
 import com.amptv.plex.data.repository.ResolvedServer
 import com.amptv.plex.data.repository.ServerWithLibraries
 import com.amptv.plex.ui.theme.AmpColors
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable
@@ -65,6 +69,8 @@ fun ServerLibrarySwitcherDialog(
     var serverList by remember { mutableStateOf<List<ServerWithLibraries>>(emptyList()) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     val closeFocus = remember { FocusRequester() }
+    val activeItemFocus = remember { FocusRequester() }
+    val listState = rememberLazyListState()
 
     LaunchedEffect(Unit) {
         loading = true
@@ -76,7 +82,6 @@ fun ServerLibrarySwitcherDialog(
             errorMsg = err.message ?: "Unable to probe Plex servers"
         }
         loading = false
-        runCatching { closeFocus.requestFocus() }
     }
 
     val flatChoices = remember(serverList) {
@@ -84,15 +89,35 @@ fun ServerLibrarySwitcherDialog(
             sw.libraries.map { sec -> Triple(sw.server, sec, sw.server.bestConnection.local) }
         }
     }
+    val initialChoiceIdx = remember(flatChoices, session.machineIdentifier, session.musicSectionId) {
+        val idx = flatChoices.indexOfFirst { (server, section, _) ->
+            server.resource.clientIdentifier == session.machineIdentifier && section.key == session.musicSectionId
+        }
+        if (idx >= 0) idx else 0
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
+        LaunchedEffect(Unit) {
+            withFrameNanos {}
+            delay(30L)
+            runCatching { closeFocus.requestFocus() }
+        }
+        LaunchedEffect(loading, flatChoices.size) {
+            if (!loading && flatChoices.isNotEmpty()) {
+                runCatching { listState.scrollToItem(initialChoiceIdx) }
+                withFrameNanos {}
+                delay(20L)
+                runCatching { activeItemFocus.requestFocus() }
+            }
+        }
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color(0xC8040508)),
+                .background(Color(0xC8040508))
+                .focusGroup(),
             contentAlignment = Alignment.Center,
         ) {
             Surface(
@@ -152,6 +177,7 @@ fun ServerLibrarySwitcherDialog(
                         }
                         else -> {
                             LazyColumn(
+                                state = listState,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(max = 320.dp),
@@ -160,13 +186,14 @@ fun ServerLibrarySwitcherDialog(
                                 itemsIndexed(
                                     items = flatChoices,
                                     key = { idx, item -> "srv_${idx}_${item.first.resource.clientIdentifier}_${item.second.key}" },
-                                ) { _, (server: ResolvedServer, section: PlexSection, isLocal: Boolean) ->
+                                ) { idx, (server: ResolvedServer, section: PlexSection, isLocal: Boolean) ->
                                     val isCurrent = server.resource.clientIdentifier == session.machineIdentifier &&
                                         section.key == session.musicSectionId
                                     var focused by remember { mutableStateOf(false) }
                                     Surface(
                                         modifier = Modifier
                                             .fillMaxWidth()
+                                            .then(if (idx == initialChoiceIdx) Modifier.focusRequester(activeItemFocus) else Modifier)
                                             .onFocusChanged { focused = it.isFocused }
                                             .clickable {
                                                 scope.launch {

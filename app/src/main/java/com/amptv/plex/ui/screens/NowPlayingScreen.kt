@@ -1,17 +1,24 @@
 package com.amptv.plex.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -80,20 +87,22 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
@@ -104,10 +113,12 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.media3.common.Player
@@ -120,24 +131,52 @@ import com.amptv.plex.audio.PlaybackController
 import com.amptv.plex.audio.PlaybackProgress
 import com.amptv.plex.audio.PlaybackUiState
 import com.amptv.plex.data.local.AudioOutputMode
+import com.amptv.plex.data.local.CinemaTimeoutOption
 import com.amptv.plex.data.local.DjMode
 import com.amptv.plex.data.local.EqPreset
 import com.amptv.plex.data.local.VisualizerMode
+import com.amptv.plex.data.local.VuMeterTheme
 import com.amptv.plex.data.plex.PlexMetadata
 import com.amptv.plex.data.repository.LinerNotesBundle
 import com.amptv.plex.data.repository.PlexRepository
 import com.amptv.plex.ui.components.AmpPillButton
-import com.amptv.plex.ui.components.AudioVisualizer
-import com.amptv.plex.ui.components.CinemaMeshBackdrop
-import com.amptv.plex.ui.components.DualVuMeters
 import com.amptv.plex.ui.components.MiniEqualizerBars
 import com.amptv.plex.ui.components.SavePlaylistDialog
-import com.amptv.plex.ui.components.VinylTurntableView
+import com.amptv.plex.ui.components.ampFocusHalo
 import com.amptv.plex.ui.components.formatDurationMs
+import com.amptv.plex.ui.components.visualizers.HarmonicHaloStage
+import com.amptv.plex.ui.components.visualizers.LiquidCinemaMeshBackdrop
+import com.amptv.plex.ui.components.visualizers.MasteringVuConsole
+import com.amptv.plex.ui.components.visualizers.ReferenceTurntableView
+import com.amptv.plex.ui.components.visualizers.SilkAuroraCanvas
+import com.amptv.plex.ui.components.visualizers.StereoOscilloscopeCanvas
+import com.amptv.plex.ui.components.visualizers.StudioRtaConsole
+import com.amptv.plex.ui.components.visualizers.rememberAnimatedDynamicPalette
+import com.amptv.plex.ui.components.visualizers.rememberCinemaVisualClock
 import com.amptv.plex.ui.theme.AmpColors
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.math.sin
+
+data class CinemaMediaHudEvent(
+    val id: Long,
+    val label: String,
+    val subtitle: String = "",
+)
+
+private val CinemaEaseOut = CubicBezierEasing(0.22f, 1.0f, 0.36f, 1.0f)
+
+private sealed interface QueueFocusTarget {
+    data class Row(val uid: Long) : QueueFocusTarget
+    data class Remove(val uid: Long) : QueueFocusTarget
+    data object SaveButton : QueueFocusTarget
+    data object CloseButton : QueueFocusTarget
+}
 
 private enum class SidePanel {
     NONE,
@@ -163,20 +202,32 @@ fun NowPlayingScreen(
     onOpenConnectModal: () -> Unit = {},
     onPlayVideoExtras: (videos: List<PlexMetadata>, startIndex: Int, artistName: String) -> Unit = { _, _, _ -> },
     hasActiveConnectOrSync: Boolean = false,
+    cinemaMode: Boolean = false,
+    onCinemaModeChange: (Boolean) -> Unit = {},
+    cinemaTimeout: CinemaTimeoutOption = if (ambientEnabledSetting) CinemaTimeoutOption.MIN_1 else CinemaTimeoutOption.OFF,
+    cinemaLyricsEnabled: Boolean = true,
+    vuMeterTheme: VuMeterTheme = VuMeterTheme.ALBUM_ADAPTIVE,
+    cinemaMediaHudFlow: StateFlow<CinemaMediaHudEvent?> = remember { MutableStateFlow(null) },
+    onClearCinemaHud: () -> Unit = {},
     primaryFocusRequester: FocusRequester = remember { FocusRequester() },
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
+    val density = LocalDensity.current.density
     val scope = rememberCoroutineScope()
     val sessionState by repository.sessionFlow.collectAsState(initial = null)
     val telemetry by AudioSpectrumBus.telemetry.collectAsState()
     var sidePanel by remember { mutableStateOf(SidePanel.NONE) }
-    var ambientMode by remember { mutableStateOf(false) }
+    var lastSidePanel by remember { mutableStateOf(SidePanel.NONE) }
     var showSignalPath by remember { mutableStateOf(false) }
+    var wasShowingSignalPath by remember { mutableStateOf(false) }
     var showSavePlaylist by remember { mutableStateOf(false) }
+    var wasShowingSavePlaylist by remember { mutableStateOf(false) }
     var showFullScreenLyrics by remember { mutableStateOf(false) }
+    var wasShowingLyrics by remember { mutableStateOf(false) }
     var trackVideoExtras by remember { mutableStateOf<List<PlexMetadata>>(emptyList()) }
     var lastInteractionTick by remember { mutableIntStateOf(0) }
+    val saveQueueBtnFocus = remember { FocusRequester() }
 
     val trackKeyForExtras = playbackState.currentTrack?.resolvedRatingKey
     LaunchedEffect(trackKeyForExtras) {
@@ -186,79 +237,144 @@ fun NowPlayingScreen(
         }
     }
 
-    BackHandler(enabled = showFullScreenLyrics) {
-        showFullScreenLyrics = false
-    }
-    BackHandler(enabled = showSavePlaylist) {
-        showSavePlaylist = false
-    }
-    BackHandler(enabled = showSignalPath) {
-        showSignalPath = false
-    }
-    BackHandler(enabled = ambientMode) {
-        ambientMode = false
+    BackHandler(enabled = showFullScreenLyrics) { showFullScreenLyrics = false }
+    BackHandler(enabled = showSavePlaylist) { showSavePlaylist = false }
+    BackHandler(enabled = showSignalPath) { showSignalPath = false }
+    BackHandler(enabled = cinemaMode) {
+        onCinemaModeChange(false)
         lastInteractionTick++
     }
     BackHandler(enabled = sidePanel != SidePanel.NONE) {
         sidePanel = SidePanel.NONE
     }
 
-    LaunchedEffect(ambientEnabledSetting, playbackState.isPlaying, lastInteractionTick, ambientMode, showSignalPath, showFullScreenLyrics) {
-        if (ambientEnabledSetting && playbackState.isPlaying && !ambientMode && !showSignalPath && !showFullScreenLyrics) {
-            delay(60_000L)
-            ambientMode = true
+    // Configurable idle timeout -> smooth Cinema Mode entry
+    LaunchedEffect(cinemaTimeout, playbackState.isPlaying, lastInteractionTick, cinemaMode, showSignalPath, showFullScreenLyrics, showSavePlaylist) {
+        if (cinemaTimeout != CinemaTimeoutOption.OFF &&
+            playbackState.isPlaying &&
+            !cinemaMode &&
+            !showSignalPath &&
+            !showFullScreenLyrics &&
+            !showSavePlaylist
+        ) {
+            delay(cinemaTimeout.delayMs)
+            onCinemaModeChange(true)
         }
     }
 
-    val primaryBg by animateColorAsState(playbackState.palette.primary, tween(900), label = "bgPrimary")
-    val secondaryBg by animateColorAsState(playbackState.palette.secondary, tween(900), label = "bgSecondary")
-    val accent by animateColorAsState(playbackState.palette.accent, tween(900), label = "bgAccent")
-    val glow by animateColorAsState(playbackState.palette.glow, tween(900), label = "bgGlow")
+    val animatedPalette = rememberAnimatedDynamicPalette(playbackState.palette)
+    val accent = animatedPalette.accent
+    val visualClock = rememberCinemaVisualClock(isPlaying = playbackState.isPlaying, active = true)
 
-    val animatedPalette = remember(primaryBg, secondaryBg, accent, glow) {
-        DynamicPalette(primaryBg, secondaryBg, accent, glow)
-    }
-
-    val driftTransition = rememberInfiniteTransition(label = "oledDrift")
-    val driftX by driftTransition.animateFloat(
-        initialValue = -16f,
-        targetValue = 16f,
-        animationSpec = infiniteRepeatable(tween(24_000, easing = LinearEasing), RepeatMode.Reverse),
-        label = "driftX",
+    val cinemaProgress by animateFloatAsState(
+        targetValue = if (cinemaMode) 1f else 0f,
+        animationSpec = tween(durationMillis = 750, easing = CinemaEaseOut),
+        label = "cinemaProgress",
     )
-    val driftY by driftTransition.animateFloat(
-        initialValue = -10f,
-        targetValue = 10f,
-        animationSpec = infiniteRepeatable(tween(19_000, easing = LinearEasing), RepeatMode.Reverse),
-        label = "driftY",
+    val consoleStartInset by animateDpAsState(
+        targetValue = if (cinemaMode) 0.dp else 80.dp,
+        animationSpec = tween(durationMillis = 750, easing = CinemaEaseOut),
+        label = "consoleStartInset",
     )
 
     val track = playbackState.currentTrack
-    val backdropArtRequest = remember(playbackState.artworkUrl) {
-        playbackState.artworkUrl?.let {
-            ImageRequest.Builder(context)
-                .data(it)
-                .size(160)
-                .crossfade(400)
-                .build()
+    val drawerOpen = sidePanel != SidePanel.NONE
+    val playPauseFocus = primaryFocusRequester
+    val cinemaExitFocus = remember { FocusRequester() }
+    val drawerFocus = remember { FocusRequester() }
+    val audioBadgeFocus = remember { FocusRequester() }
+    val queuePillFocus = remember { FocusRequester() }
+    val albumTracksPillFocus = remember { FocusRequester() }
+    val gatefoldPillFocus = remember { FocusRequester() }
+    val toolsPillFocus = remember { FocusRequester() }
+    val lyricsPillFocus = remember { FocusRequester() }
+
+    LaunchedEffect(Unit) {
+        withFrameNanos {}
+        if (!cinemaMode) runCatching { playPauseFocus.requestFocus() }
+    }
+    LaunchedEffect(cinemaMode) {
+        withFrameNanos {}
+        if (cinemaMode) {
+            runCatching { cinemaExitFocus.requestFocus() }
+        } else {
+            runCatching { playPauseFocus.requestFocus() }
+        }
+    }
+    LaunchedEffect(sidePanel) {
+        if (sidePanel != SidePanel.NONE) {
+            lastSidePanel = sidePanel
+            withFrameNanos {}
+            runCatching { drawerFocus.requestFocus() }
+        } else if (lastSidePanel != SidePanel.NONE) {
+            val restore = when (lastSidePanel) {
+                SidePanel.QUEUE -> queuePillFocus
+                SidePanel.ALBUM_TRACKS -> albumTracksPillFocus
+                SidePanel.LINER_NOTES -> gatefoldPillFocus
+                SidePanel.TOOLS -> toolsPillFocus
+                SidePanel.NONE -> playPauseFocus
+            }
+            lastSidePanel = SidePanel.NONE
+            withFrameNanos {}
+            runCatching { restore.requestFocus() }
+        }
+    }
+    LaunchedEffect(showFullScreenLyrics) {
+        if (wasShowingLyrics && !showFullScreenLyrics) {
+            withFrameNanos {}
+            runCatching { lyricsPillFocus.requestFocus() }
+        }
+        wasShowingLyrics = showFullScreenLyrics
+    }
+    LaunchedEffect(showSignalPath) {
+        if (wasShowingSignalPath && !showSignalPath) {
+            withFrameNanos {}
+            runCatching { audioBadgeFocus.requestFocus() }
+        }
+        wasShowingSignalPath = showSignalPath
+    }
+    LaunchedEffect(showSavePlaylist) {
+        if (wasShowingSavePlaylist && !showSavePlaylist) {
+            withFrameNanos {}
+            runCatching { if (sidePanel == SidePanel.QUEUE) saveQueueBtnFocus.requestFocus() else playPauseFocus.requestFocus() }
+        }
+        wasShowingSavePlaylist = showSavePlaylist
+    }
+
+    // Living-room Cinema Clock + HUD auto-dismiss
+    var clockText by remember { mutableStateOf("") }
+    LaunchedEffect(cinemaMode) {
+        if (!cinemaMode) return@LaunchedEffect
+        val fmt = SimpleDateFormat("h:mm", Locale.getDefault())
+        while (true) {
+            clockText = fmt.format(Date())
+            delay(15_000L)
+        }
+    }
+    val hudEvent by cinemaMediaHudFlow.collectAsState()
+    LaunchedEffect(hudEvent?.id) {
+        if (hudEvent != null) {
+            delay(2_400L)
+            onClearCinemaHud()
         }
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        CinemaMeshBackdrop(palette = animatedPalette, modifier = Modifier.fillMaxSize())
-        if (backdropArtRequest != null) {
-            AsyncImage(
-                model = backdropArtRequest,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .alpha(0.14f),
-            )
-        }
+        // Layer 0: Full-bleed 960x540dp living liquid mesh (zero resize, zero duplicate AsyncImage!)
+        LiquidCinemaMeshBackdrop(
+            palette = animatedPalette,
+            clock = visualClock,
+            cinemaBoost = cinemaProgress,
+            modifier = Modifier.fillMaxSize(),
+        )
 
         if (track == null) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .padding(start = consoleStartInset),
+                contentAlignment = Alignment.Center,
+            ) {
                 Text(
                     text = "Pick an album, artist, playlist, or station to start listening.",
                     style = MaterialTheme.typography.headlineMedium,
@@ -268,141 +384,49 @@ fun NowPlayingScreen(
             return@Box
         }
 
-        if (ambientMode) {
-            val ambientFocus = remember { FocusRequester() }
-            LaunchedEffect(Unit) {
-                runCatching { ambientFocus.requestFocus() }
-            }
-            Box(
+        // Layer 1: Full-bleed Silk Aurora backdrop when AURORA mode is active in Cinema or Console
+        if (visualizerMode == VisualizerMode.AURORA) {
+            SilkAuroraCanvas(
+                clock = visualClock,
+                palette = animatedPalette,
+                isCinema = cinemaMode || cinemaProgress > 0.35f,
                 modifier = Modifier
                     .fillMaxSize()
-                    .focusRequester(ambientFocus)
-                    .focusable()
-                    .onPreviewKeyEvent { ev ->
-                        if (ev.type == KeyEventType.KeyDown) {
-                            ambientMode = false
-                            lastInteractionTick++
-                            true
-                        } else false
-                    }
-                    .clickable {
-                        ambientMode = false
-                        lastInteractionTick++
-                    }
-                    .padding(horizontal = 44.dp, vertical = 20.dp),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer {
-                            translationX = driftX
-                            translationY = driftY
-                        },
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(38.dp),
-                ) {
-                    if (visualizerMode == VisualizerMode.VINYL) {
-                        VinylTurntableView(
-                            artworkUrl = playbackState.artworkUrl,
-                            title = track.title,
-                            isPlaying = playbackState.isPlaying,
-                            accentColor = accent,
-                            size = 250.dp,
-                        )
-                    } else {
-                        AsyncImage(
-                            model = playbackState.artworkUrl,
-                            contentDescription = track.title,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .size(290.dp)
-                                .clip(RoundedCornerShape(22.dp)),
-                        )
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = track.title,
-                            style = MaterialTheme.typography.displaySmall,
-                            color = AmpColors.TextPrimary,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            text = track.grandparentTitle ?: track.parentTitle ?: "",
-                            style = MaterialTheme.typography.headlineMedium,
-                            color = accent,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = listOfNotNull(track.parentTitle, track.year?.toString()).joinToString(" • "),
-                            style = MaterialTheme.typography.titleLarge,
-                            color = AmpColors.TextSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Spacer(Modifier.height(18.dp))
-                        if (visualizerMode == VisualizerMode.VU_METERS) {
-                            DualVuMeters(isPlaying = playbackState.isPlaying, accentColor = accent, meterHeight = 68.dp)
-                            Spacer(Modifier.height(12.dp))
-                        } else if (visualizerMode == VisualizerMode.SPECTRUM || visualizerMode == VisualizerMode.WAVEFORM) {
-                            AudioVisualizer(
-                                mode = visualizerMode,
-                                isPlaying = playbackState.isPlaying,
-                                accentColor = accent,
-                                modifier = Modifier
-                                    .fillMaxWidth(0.84f)
-                                    .height(54.dp),
-                            )
-                            Spacer(Modifier.height(12.dp))
-                        }
-                        AmbientProgressBar(progressFlow = progressFlow, accent = accent)
-                    }
-                }
-            }
-            return@Box
+                    .graphicsLayer {
+                        alpha = if (drawerOpen && cinemaProgress < 0.05f) 0.42f else (0.58f + cinemaProgress * 0.42f)
+                    },
+            )
         }
 
-        val drawerOpen = sidePanel != SidePanel.NONE
-        val playPauseFocus = primaryFocusRequester
-        val drawerFocus = remember { FocusRequester() }
-        val lyricsPillFocus = remember { FocusRequester() }
-
-        LaunchedEffect(Unit) {
-            runCatching { playPauseFocus.requestFocus() }
-        }
-        LaunchedEffect(sidePanel) {
-            if (sidePanel != SidePanel.NONE) {
-                delay(60L)
-                runCatching { drawerFocus.requestFocus() }
-            }
-        }
-        LaunchedEffect(showFullScreenLyrics) {
-            if (!showFullScreenLyrics) {
-                delay(60L)
-                runCatching { lyricsPillFocus.requestFocus() }
-            }
-        }
-
-        // Exact 960x540dp layout budget guarantees 368-376dp center console with zero clipping
+        // Layer 2: Interactive Studio Console (fades & glides smoothly out in Cinema Mode — zero unmount!)
         val leftStageWidth = if (drawerOpen) 168.dp else 300.dp
         val artSize = when {
             drawerOpen -> 140.dp
             visualizerMode == VisualizerMode.VINYL -> 182.dp
+            visualizerMode == VisualizerMode.HALO -> 136.dp
             visualizerMode == VisualizerMode.OFF -> 208.dp
             else -> 186.dp
         }
+        val consoleInteractive = !cinemaMode && !showFullScreenLyrics
 
         Row(
             modifier = Modifier
                 .fillMaxSize()
+                .padding(start = consoleStartInset)
+                .graphicsLayer {
+                    val fadeT = (1f - (cinemaProgress / 0.45f)).coerceIn(0f, 1f)
+                    alpha = fadeT
+                    translationY = cinemaProgress * 22.dp.toPx()
+                }
+                .focusProperties {
+                    canFocus = consoleInteractive
+                    enter = { if (!consoleInteractive) FocusRequester.Cancel else FocusRequester.Default }
+                }
                 .padding(horizontal = if (drawerOpen) 18.dp else 24.dp, vertical = 14.dp),
             horizontalArrangement = Arrangement.spacedBy(if (drawerOpen) 14.dp else 22.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            // LEFT STAGE: Artwork / Turntable + Real-Time Meter + Telemetry
+            // LEFT STAGE: Artwork / Turntable / Halo + Studio Visualizer + Telemetry
             Column(
                 modifier = Modifier
                     .width(leftStageWidth)
@@ -410,54 +434,84 @@ fun NowPlayingScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
-                if (visualizerMode == VisualizerMode.VINYL && !drawerOpen) {
-                    VinylTurntableView(
-                        artworkUrl = playbackState.artworkUrl,
-                        title = track.title,
-                        isPlaying = playbackState.isPlaying,
-                        accentColor = accent,
-                        size = artSize,
-                    )
-                } else {
-                    Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        shadowElevation = 24.dp,
-                        border = BorderStroke(1.dp, Color(0x38FFFFFF)),
-                    ) {
-                        AsyncImage(
-                            model = playbackState.artworkUrl,
-                            contentDescription = track.title,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.size(artSize),
+                when {
+                    visualizerMode == VisualizerMode.VINYL && !drawerOpen -> {
+                        ReferenceTurntableView(
+                            artworkUrl = playbackState.artworkUrl,
+                            title = track.title,
+                            isPlaying = playbackState.isPlaying,
+                            progressFlow = progressFlow,
+                            clock = visualClock,
+                            palette = animatedPalette,
+                            size = artSize,
                         )
+                    }
+                    visualizerMode == VisualizerMode.HALO && !drawerOpen -> {
+                        HarmonicHaloStage(
+                            artworkUrl = playbackState.artworkUrl,
+                            title = track.title,
+                            clock = visualClock,
+                            palette = animatedPalette,
+                            stageSize = 248.dp,
+                            artSize = artSize,
+                        )
+                    }
+                    else -> {
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            shadowElevation = 24.dp,
+                            border = BorderStroke(1.dp, Color(0x38FFFFFF)),
+                        ) {
+                            AsyncImage(
+                                model = playbackState.artworkUrl,
+                                contentDescription = track.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.size(artSize),
+                            )
+                        }
                     }
                 }
 
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(10.dp))
 
                 when (visualizerMode) {
                     VisualizerMode.VU_METERS -> {
-                        DualVuMeters(
-                            isPlaying = playbackState.isPlaying,
-                            accentColor = accent,
-                            meterHeight = if (drawerOpen) 62.dp else 82.dp,
+                        MasteringVuConsole(
+                            clock = visualClock,
+                            palette = animatedPalette,
+                            vuTheme = vuMeterTheme,
+                            isCinema = false,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(if (drawerOpen) 66.dp else 94.dp),
                         )
                     }
-                    VisualizerMode.SPECTRUM, VisualizerMode.WAVEFORM -> {
+                    VisualizerMode.SPECTRUM -> {
+                        StudioRtaConsole(
+                            clock = visualClock,
+                            palette = animatedPalette,
+                            barCount = if (drawerOpen) 36 else 64,
+                            isCinema = false,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(if (drawerOpen) 58.dp else 82.dp),
+                        )
+                    }
+                    VisualizerMode.WAVEFORM -> {
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(12.dp),
                             color = Color(0x88080A10),
                             border = BorderStroke(1.dp, accent.copy(alpha = 0.28f)),
                         ) {
-                            AudioVisualizer(
-                                mode = visualizerMode,
-                                isPlaying = playbackState.isPlaying,
-                                accentColor = accent,
+                            StereoOscilloscopeCanvas(
+                                clock = visualClock,
+                                palette = animatedPalette,
+                                isCinema = false,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(if (drawerOpen) 58.dp else 80.dp)
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    .height(if (drawerOpen) 56.dp else 78.dp)
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
                             )
                         }
                     }
@@ -526,7 +580,9 @@ fun NowPlayingScreen(
                         Surface(
                             modifier = Modifier
                                 .weight(1f, fill = false)
+                                .focusRequester(audioBadgeFocus)
                                 .focusProperties { left = navRailFocusRequester }
+                                .ampFocusHalo(focused = badgeFocused, accentColor = accent, cornerRadius = 999.dp)
                                 .onFocusChanged { badgeFocused = it.isFocused }
                                 .clickable {
                                     lastInteractionTick++
@@ -534,7 +590,7 @@ fun NowPlayingScreen(
                                 },
                             shape = RoundedCornerShape(999.dp),
                             color = if (badgeFocused) accent else accent.copy(alpha = 0.22f),
-                            border = BorderStroke(if (badgeFocused) 1.5.dp else 1.dp, if (badgeFocused) accent else accent.copy(alpha = 0.65f)),
+                            border = if (badgeFocused) null else BorderStroke(1.dp, accent.copy(alpha = 0.65f)),
                         ) {
                             val outMode = sessionState?.audioOutputMode ?: AudioOutputMode.PCM_DIRECT
                             val pureOn = sessionState?.pureDirectEnabled == true
@@ -546,7 +602,7 @@ fun NowPlayingScreen(
                                     sessionState?.monoDownmixEnabled == true
                                 )
                             val badgePrefix = when {
-                                outMode == AudioOutputMode.DOLBY_BITSTREAM && telemetry.isActualBitstream -> "DOLBY AC-3"
+                                outMode == AudioOutputMode.DOLBY_BITSTREAM && telemetry.isActualBitstream -> "DOLBY"
                                 outMode == AudioOutputMode.DOLBY_BITSTREAM && telemetry.audioTrackEncoding != 0 -> "PCM FALLBACK"
                                 outMode == AudioOutputMode.DOLBY_BITSTREAM -> "DOLBY"
                                 outMode == AudioOutputMode.HW_OFFLOAD && telemetry.isActualOffload -> "HW OFFLOAD"
@@ -575,9 +631,22 @@ fun NowPlayingScreen(
                         compact = true,
                         selected = sidePanel == SidePanel.LINER_NOTES,
                         accentColor = accent,
+                        modifier = Modifier.focusRequester(gatefoldPillFocus),
                         onClick = {
                             lastInteractionTick++
                             sidePanel = if (sidePanel == SidePanel.LINER_NOTES) SidePanel.NONE else SidePanel.LINER_NOTES
+                        },
+                    )
+                    AmpPillButton(
+                        label = "Cinema",
+                        icon = Icons.Rounded.AutoAwesome,
+                        compact = true,
+                        selected = false,
+                        accentColor = accent,
+                        onClick = {
+                            sidePanel = SidePanel.NONE
+                            lastInteractionTick++
+                            onCinemaModeChange(true)
                         },
                     )
                     if (!drawerOpen) {
@@ -794,6 +863,7 @@ fun NowPlayingScreen(
                             compact = true,
                             selected = sidePanel == SidePanel.QUEUE,
                             accentColor = accent,
+                            modifier = Modifier.focusRequester(queuePillFocus),
                             onClick = {
                                 lastInteractionTick++
                                 sidePanel = if (sidePanel == SidePanel.QUEUE) SidePanel.NONE else SidePanel.QUEUE
@@ -820,7 +890,9 @@ fun NowPlayingScreen(
                             compact = true,
                             selected = sidePanel == SidePanel.ALBUM_TRACKS,
                             accentColor = accent,
-                            modifier = Modifier.focusProperties { left = navRailFocusRequester },
+                            modifier = Modifier
+                                .focusRequester(albumTracksPillFocus)
+                                .focusProperties { left = navRailFocusRequester },
                             onClick = {
                                 lastInteractionTick++
                                 sidePanel = if (sidePanel == SidePanel.ALBUM_TRACKS) SidePanel.NONE else SidePanel.ALBUM_TRACKS
@@ -850,6 +922,7 @@ fun NowPlayingScreen(
                             compact = true,
                             selected = sidePanel == SidePanel.TOOLS || toolsActive,
                             accentColor = accent,
+                            modifier = Modifier.focusRequester(toolsPillFocus),
                             onClick = {
                                 lastInteractionTick++
                                 sidePanel = if (sidePanel == SidePanel.TOOLS) SidePanel.NONE else SidePanel.TOOLS
@@ -865,12 +938,16 @@ fun NowPlayingScreen(
                     modifier = Modifier
                         .width(if (sidePanel == SidePanel.LINER_NOTES) 280.dp else 272.dp)
                         .fillMaxHeight()
+                        .focusGroup()
                         .onKeyEvent { ev ->
-                            if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
-                                val moved = runCatching { focusManager.moveFocus(FocusDirection.Left) }.getOrDefault(false)
-                                if (moved) true else runCatching { playPauseFocus.requestFocus(); true }.getOrDefault(false)
-                            } else {
-                                false
+                            if (ev.type != KeyEventType.KeyDown) return@onKeyEvent false
+                            when (ev.key) {
+                                Key.DirectionLeft -> {
+                                    val moved = runCatching { focusManager.moveFocus(FocusDirection.Left) }.getOrDefault(false)
+                                    if (moved) true else runCatching { playPauseFocus.requestFocus(); true }.getOrDefault(false)
+                                }
+                                Key.DirectionRight -> true // trap right edge of drawer
+                                else -> false
                             }
                         },
                     shape = RoundedCornerShape(20.dp),
@@ -883,6 +960,7 @@ fun NowPlayingScreen(
                             repository = repository,
                             accent = accent,
                             initialFocus = drawerFocus,
+                            saveBtnFocus = saveQueueBtnFocus,
                             onJump = { lastInteractionTick++; controller.jumpToQueueIndex(it) },
                             onRemove = { lastInteractionTick++; controller.removeFromQueue(it) },
                             onMoveItem = { from, to ->
@@ -918,7 +996,9 @@ fun NowPlayingScreen(
                         )
                         SidePanel.TOOLS -> ToolsSidePanel(
                             playbackState = playbackState,
-                            ambientEnabledSetting = ambientEnabledSetting,
+                            ambientEnabledSetting = cinemaTimeout != CinemaTimeoutOption.OFF,
+                            vuMeterTheme = vuMeterTheme,
+                            cinemaLyricsEnabled = cinemaLyricsEnabled,
                             videoExtras = trackVideoExtras,
                             accent = accent,
                             initialFocus = drawerFocus,
@@ -929,6 +1009,8 @@ fun NowPlayingScreen(
                             onDropBookmark = { lastInteractionTick++; controller.dropManualBookmark() },
                             onJumpBookmark = { lastInteractionTick++; controller.jumpToBookmark() },
                             onClearBookmark = { lastInteractionTick++; controller.clearCurrentBookmark() },
+                            onCycleVuTheme = { scope.launch { repository.setVuMeterTheme(vuMeterTheme.next()) } },
+                            onToggleCinemaLyrics = { scope.launch { repository.setCinemaLyricsEnabled(!cinemaLyricsEnabled) } },
                             onWatchVideo = {
                                 if (trackVideoExtras.isNotEmpty()) {
                                     onPlayVideoExtras(
@@ -940,11 +1022,299 @@ fun NowPlayingScreen(
                             },
                             onEnterAmbient = {
                                 sidePanel = SidePanel.NONE
-                                ambientMode = true
+                                onCinemaModeChange(true)
                             },
                             onClose = { sidePanel = SidePanel.NONE },
                         )
                         SidePanel.NONE -> Unit
+                    }
+                }
+            }
+        }
+
+        // Layer 3: Full-Bleed Cinema Screensaver Overlay (unified tree, Lissajous orbit, clock, lyrics, Up Next, HUD)
+        if (cinemaProgress > 0.01f) {
+            val orbitModifier = Modifier.graphicsLayer {
+                visualClock.frameTick.longValue
+                val t = visualClock.orbitTimeSec
+                translationX = sin(t * 0.057f) * 20f * density * cinemaProgress
+                translationY = sin(t * 0.0806f + 1.0472f) * 12f * density * cinemaProgress
+                alpha = ((cinemaProgress - 0.18f) / 0.82f).coerceIn(0f, 1f)
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(
+                        if (cinemaMode) {
+                            Modifier
+                                .focusRequester(cinemaExitFocus)
+                                .focusable()
+                                .onPreviewKeyEvent { ev ->
+                                    if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                    // Media keys stay handled by Activity without exiting Cinema Mode!
+                                    when (ev.key) {
+                                        Key.MediaPlayPause, Key.MediaPlay, Key.MediaPause,
+                                        Key.MediaNext, Key.MediaPrevious, Key.MediaFastForward,
+                                        Key.MediaRewind, Key.VolumeUp, Key.VolumeDown, Key.VolumeMute -> false
+                                        else -> {
+                                            onCinemaModeChange(false)
+                                            lastInteractionTick++
+                                            true
+                                        }
+                                    }
+                                }
+                                .clickable {
+                                    onCinemaModeChange(false)
+                                    lastInteractionTick++
+                                }
+                        } else {
+                            Modifier
+                        }
+                    )
+                    .padding(horizontal = 44.dp, vertical = 28.dp),
+            ) {
+                // Top-right minimalist tabular living-room clock (counter-phase Lissajous offset)
+                if (clockText.isNotEmpty()) {
+                    Text(
+                        text = clockText,
+                        style = MaterialTheme.typography.headlineMedium.copy(
+                            fontFeatureSettings = "tnum",
+                            fontSize = 26.sp,
+                            fontWeight = FontWeight.Light,
+                        ),
+                        color = AmpColors.TextPrimary.copy(alpha = 0.72f),
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .graphicsLayer {
+                                visualClock.frameTick.longValue
+                                val t = visualClock.orbitTimeSec
+                                translationX = -sin(t * 0.057f) * 12f * density * cinemaProgress
+                                translationY = -sin(t * 0.0806f + 1.0472f) * 7f * density * cinemaProgress
+                                alpha = ((cinemaProgress - 0.30f) / 0.70f).coerceIn(0f, 1f)
+                            },
+                    )
+                }
+
+                // Cinema Stage Composition tailored to each winning visualizer
+                when (visualizerMode) {
+                    VisualizerMode.HALO -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .then(orbitModifier),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
+                        ) {
+                            HarmonicHaloStage(
+                                artworkUrl = playbackState.artworkUrl,
+                                title = track.title,
+                                clock = visualClock,
+                                palette = animatedPalette,
+                                stageSize = 310.dp,
+                                artSize = 172.dp,
+                            )
+                            Spacer(Modifier.height(14.dp))
+                            Text(
+                                text = track.title,
+                                style = MaterialTheme.typography.headlineLarge,
+                                color = AmpColors.TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = listOfNotNull(track.grandparentTitle ?: track.parentTitle, track.parentTitle?.takeIf { it != track.grandparentTitle }).joinToString(" • "),
+                                style = MaterialTheme.typography.titleLarge,
+                                color = accent,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (cinemaLyricsEnabled) {
+                                Spacer(Modifier.height(8.dp))
+                                CinemaLyricGlide(playbackState = playbackState, progressFlow = progressFlow, accent = accent)
+                            }
+                            Spacer(Modifier.height(12.dp))
+                            AmbientProgressBar(progressFlow = progressFlow, accent = accent, widthFraction = 0.56f)
+                        }
+                    }
+                    VisualizerMode.VU_METERS, VisualizerMode.SPECTRUM -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .then(orbitModifier),
+                            verticalArrangement = Arrangement.spacedBy(20.dp, Alignment.CenterVertically),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            if (visualizerMode == VisualizerMode.VU_METERS) {
+                                MasteringVuConsole(
+                                    clock = visualClock,
+                                    palette = animatedPalette,
+                                    vuTheme = vuMeterTheme,
+                                    isCinema = true,
+                                    modifier = Modifier
+                                        .fillMaxWidth(0.90f)
+                                        .height(250.dp),
+                                )
+                            } else {
+                                StudioRtaConsole(
+                                    clock = visualClock,
+                                    palette = animatedPalette,
+                                    barCount = 64,
+                                    isCinema = true,
+                                    modifier = Modifier
+                                        .fillMaxWidth(0.92f)
+                                        .height(246.dp),
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(0.90f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(22.dp),
+                            ) {
+                                AsyncImage(
+                                    model = playbackState.artworkUrl,
+                                    contentDescription = track.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(92.dp)
+                                        .clip(RoundedCornerShape(14.dp)),
+                                )
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(
+                                        text = track.title,
+                                        style = MaterialTheme.typography.headlineLarge,
+                                        color = AmpColors.TextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = listOfNotNull(track.grandparentTitle, track.parentTitle, track.year?.toString()).joinToString(" • "),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = accent,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Spacer(Modifier.height(6.dp))
+                                    AmbientProgressBar(progressFlow = progressFlow, accent = accent, widthFraction = 1f)
+                                }
+                            }
+                        }
+                    }
+                    else -> {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .then(orbitModifier),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(40.dp),
+                        ) {
+                            if (visualizerMode == VisualizerMode.VINYL) {
+                                ReferenceTurntableView(
+                                    artworkUrl = playbackState.artworkUrl,
+                                    title = track.title,
+                                    isPlaying = playbackState.isPlaying,
+                                    progressFlow = progressFlow,
+                                    clock = visualClock,
+                                    palette = animatedPalette,
+                                    size = 264.dp,
+                                )
+                            } else {
+                                Surface(
+                                    shape = RoundedCornerShape(24.dp),
+                                    shadowElevation = 28.dp,
+                                    border = BorderStroke(1.dp, Color(0x36FFFFFF)),
+                                ) {
+                                    AsyncImage(
+                                        model = playbackState.artworkUrl,
+                                        contentDescription = track.title,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.size(294.dp),
+                                    )
+                                }
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = track.title,
+                                    style = MaterialTheme.typography.displaySmall,
+                                    color = AmpColors.TextPrimary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                Text(
+                                    text = track.grandparentTitle ?: track.parentTitle ?: "",
+                                    style = MaterialTheme.typography.headlineMedium,
+                                    color = accent,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = listOfNotNull(track.parentTitle, track.year?.toString()).joinToString(" • "),
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = AmpColors.TextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (visualizerMode == VisualizerMode.WAVEFORM) {
+                                    Spacer(Modifier.height(16.dp))
+                                    StereoOscilloscopeCanvas(
+                                        clock = visualClock,
+                                        palette = animatedPalette,
+                                        isCinema = true,
+                                        modifier = Modifier
+                                            .fillMaxWidth(0.92f)
+                                            .height(104.dp),
+                                    )
+                                }
+                                if (cinemaLyricsEnabled) {
+                                    Spacer(Modifier.height(14.dp))
+                                    CinemaLyricGlide(playbackState = playbackState, progressFlow = progressFlow, accent = accent)
+                                }
+                                Spacer(Modifier.height(16.dp))
+                                AmbientProgressBar(progressFlow = progressFlow, accent = accent, widthFraction = 0.88f)
+                            }
+                        }
+                    }
+                }
+
+                // Final-15-second subtle "Up Next" ghost preview pill
+                CinemaUpNextPill(
+                    cinemaMode = cinemaMode,
+                    playbackState = playbackState,
+                    progressFlow = progressFlow,
+                    accent = accent,
+                    modifier = Modifier.align(Alignment.BottomEnd),
+                )
+
+                // Floating Apple-TV-style media-key HUD toast (does NOT exit Cinema Mode!)
+                AnimatedVisibility(
+                    visible = cinemaMode && hudEvent != null,
+                    enter = fadeIn(tween(180)) + slideInVertically { it / 2 },
+                    exit = fadeOut(tween(260)) + slideOutVertically { it / 2 },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 10.dp),
+                ) {
+                    val ev = hudEvent
+                    if (ev != null) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = Color(0xD80A0C12),
+                            border = BorderStroke(1.dp, accent.copy(alpha = 0.55f)),
+                            shadowElevation = 18.dp,
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = accent, modifier = Modifier.size(18.dp))
+                                Text(ev.label, style = MaterialTheme.typography.titleMedium, color = AmpColors.TextPrimary)
+                                if (ev.subtitle.isNotBlank()) {
+                                    Text("• ${ev.subtitle}", style = MaterialTheme.typography.bodyMedium, color = accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -966,6 +1336,8 @@ fun NowPlayingScreen(
                 properties = DialogProperties(usePlatformDefaultWidth = false),
             ) {
                 LaunchedEffect(Unit) {
+                    withFrameNanos {}
+                    delay(30L)
                     runCatching { closeFocus.requestFocus() }
                 }
                 Box(
@@ -1226,14 +1598,16 @@ private fun MetadataJumpLink(
     Surface(
         modifier = Modifier
             .focusProperties { left = navRailFocusRequester }
+            .ampFocusHalo(focused = focused, accentColor = accent, cornerRadius = 10.dp)
             .onFocusChanged { focused = it.isFocused }
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(10.dp),
         color = if (focused) accent.copy(alpha = 0.22f) else Color.Transparent,
-        border = if (focused) BorderStroke(1.5.dp, accent) else null,
+        border = null,
     ) {
+        // Constant horizontal padding eliminates layout jitter on focus gain/loss
         Row(
-            modifier = Modifier.padding(horizontal = if (focused) 8.dp else 0.dp, vertical = 2.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
@@ -1255,9 +1629,107 @@ private fun MetadataJumpLink(
 }
 
 @Composable
+private fun CinemaLyricGlide(
+    playbackState: PlaybackUiState,
+    progressFlow: StateFlow<PlaybackProgress>,
+    accent: Color,
+) {
+    val timed = remember(playbackState.lyrics) { playbackState.lyrics.filter { it.isTimed } }
+    if (timed.isEmpty()) return
+    val prog by progressFlow.collectAsState()
+    val activeIdx = timed.indexOfLast { it.timeMs <= prog.positionMs + 150L }
+    if (activeIdx < 0) return
+
+    AnimatedContent(
+        targetState = activeIdx,
+        transitionSpec = {
+            (fadeIn(tween(420, easing = CinemaEaseOut)) + slideInVertically(tween(420, easing = CinemaEaseOut)) { it / 2 }) togetherWith
+                (fadeOut(tween(260)) + slideOutVertically(tween(260)) { -it / 3 })
+        },
+        label = "cinemaLyric",
+    ) { idx ->
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            val activeText = timed.getOrNull(idx)?.text.orEmpty()
+            val nextText = timed.getOrNull(idx + 1)?.text.orEmpty()
+            Text(
+                text = activeText,
+                style = MaterialTheme.typography.headlineMedium.copy(
+                    fontSize = 21.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    shadow = Shadow(color = Color(0x99000000), offset = Offset(0f, 2f), blurRadius = 8f),
+                ),
+                color = AmpColors.TextPrimary.copy(alpha = 0.94f),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (nextText.isNotBlank()) {
+                Text(
+                    text = nextText,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = accent.copy(alpha = 0.48f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CinemaUpNextPill(
+    cinemaMode: Boolean,
+    playbackState: PlaybackUiState,
+    progressFlow: StateFlow<PlaybackProgress>,
+    accent: Color,
+    modifier: Modifier = Modifier,
+) {
+    val nextTrack = playbackState.nextTrack ?: return
+    val prog by progressFlow.collectAsState()
+    val showUpNext = cinemaMode && prog.durationMs > 20_000L && (prog.durationMs - prog.positionMs) in 1L..15_000L
+    AnimatedVisibility(
+        visible = showUpNext,
+        enter = fadeIn(tween(500)) + slideInHorizontally(tween(500, easing = CinemaEaseOut)) { it / 3 },
+        exit = fadeOut(tween(400)),
+        modifier = modifier,
+    ) {
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = Color(0xA6080A10),
+            border = BorderStroke(1.dp, accent.copy(alpha = 0.38f)),
+            shadowElevation = 14.dp,
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Column(horizontalAlignment = Alignment.End) {
+                    Text("UP NEXT", style = MaterialTheme.typography.labelSmall, color = accent)
+                    Text(
+                        text = nextTrack.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = AmpColors.TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = nextTrack.grandparentTitle ?: nextTrack.parentTitle ?: "",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = AmpColors.TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun AmbientProgressBar(
     progressFlow: StateFlow<PlaybackProgress>,
     accent: Color,
+    widthFraction: Float = 0.84f,
 ) {
     val prog by progressFlow.collectAsState()
     val fraction = if (prog.durationMs > 0L) {
@@ -1269,7 +1741,7 @@ private fun AmbientProgressBar(
         color = accent,
         trackColor = Color(0x33FFFFFF),
         modifier = Modifier
-            .fillMaxWidth(0.84f)
+            .fillMaxWidth(widthFraction)
             .height(5.dp)
             .clip(RoundedCornerShape(99.dp)),
     )
@@ -1307,6 +1779,7 @@ private fun NowPlayingSeekBar(
             .focusProperties {
                 if (!scrubArmed) left = navRailFocusRequester
             }
+            .ampFocusHalo(focused = seekFocused || scrubArmed, accentColor = accent, cornerRadius = 10.dp)
             .onFocusChanged { seekFocused = it.isFocused }
             .onPreviewKeyEvent { ev ->
                 if (ev.type == KeyEventType.KeyDown && scrubArmed) {
@@ -1330,13 +1803,10 @@ private fun NowPlayingSeekBar(
             seekFocused -> Color(0x28FFFFFF)
             else -> Color.Transparent
         },
-        border = when {
-            scrubArmed -> BorderStroke(1.5.dp, accent)
-            seekFocused -> BorderStroke(1.dp, accent)
-            else -> null
-        },
+        border = null,
     ) {
-        Column(Modifier.padding(horizontal = if (seekFocused) 8.dp else 0.dp, vertical = 4.dp)) {
+        // Constant padding eliminates horizontal jump when focus lands on seek bar
+        Column(Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
             Canvas(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1521,6 +1991,7 @@ private fun QueuePanel(
     repository: PlexRepository,
     accent: Color,
     initialFocus: FocusRequester,
+    saveBtnFocus: FocusRequester = remember { FocusRequester() },
     onJump: (Int) -> Unit,
     onRemove: (Int) -> Unit,
     onMoveItem: (from: Int, to: Int) -> Unit,
@@ -1528,24 +1999,71 @@ private fun QueuePanel(
     onSavePlaylist: () -> Unit,
     onClose: () -> Unit,
 ) {
+    val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     var reorderMode by remember { mutableStateOf(false) }
     var armedUid by remember { mutableStateOf<Long?>(null) }
+    var listHasFocus by remember { mutableStateOf(false) }
+    var didInitialScroll by remember { mutableStateOf(false) }
+    val rowRequesters = remember { mutableMapOf<Long, FocusRequester>() }
+    val removeRequesters = remember { mutableMapOf<Long, FocusRequester>() }
+    var pendingFocus by remember { mutableStateOf<QueueFocusTarget?>(null) }
 
-    BackHandler(enabled = armedUid != null) {
-        armedUid = null
-    }
-    BackHandler(enabled = reorderMode && armedUid == null) {
-        reorderMode = false
+    BackHandler(enabled = armedUid != null) { armedUid = null }
+    BackHandler(enabled = reorderMode && armedUid == null) { reorderMode = false }
+
+    val entries = playbackState.queueEntries
+
+    // Prune stale FocusRequesters when queue changes
+    LaunchedEffect(entries) {
+        val live = entries.mapTo(hashSetOf()) { it.uid }
+        rowRequesters.keys.retainAll(live)
+        removeRequesters.keys.retainAll(live)
     }
 
+    // Never yank scroll while the user is actively focused inside Up Next!
     LaunchedEffect(playbackState.currentIndex) {
-        if (!reorderMode && playbackState.currentIndex >= 0) {
-            runCatching { listState.animateScrollToItem((playbackState.currentIndex - 1).coerceAtLeast(0)) }
+        if (!didInitialScroll || (!reorderMode && !listHasFocus && pendingFocus == null)) {
+            if (playbackState.currentIndex >= 0) {
+                runCatching { listState.animateScrollToItem((playbackState.currentIndex - 1).coerceAtLeast(0)) }
+            }
+            didInitialScroll = true
         }
     }
 
-    val entries = playbackState.queueEntries
+    // Phase 2 fallback focus recovery after item removal / clear recomposes
+    LaunchedEffect(entries, pendingFocus) {
+        val target = pendingFocus ?: return@LaunchedEffect
+        withFrameNanos {}
+        val resolved = when (target) {
+            is QueueFocusTarget.Remove -> {
+                val idx = entries.indexOfFirst { it.uid == target.uid }
+                if (idx >= 0) {
+                    if (listState.layoutInfo.visibleItemsInfo.none { it.index == idx }) {
+                        runCatching { listState.scrollToItem(idx) }
+                        withFrameNanos {}
+                    }
+                    runCatching { removeRequesters[target.uid]?.requestFocus(); true }.getOrDefault(false)
+                } else false
+            }
+            is QueueFocusTarget.Row -> {
+                val idx = entries.indexOfFirst { it.uid == target.uid }
+                if (idx >= 0) {
+                    if (listState.layoutInfo.visibleItemsInfo.none { it.index == idx }) {
+                        runCatching { listState.scrollToItem(idx) }
+                        withFrameNanos {}
+                    }
+                    runCatching { rowRequesters[target.uid]?.requestFocus(); true }.getOrDefault(false)
+                } else false
+            }
+            QueueFocusTarget.SaveButton -> runCatching { saveBtnFocus.requestFocus(); true }.getOrDefault(false)
+            QueueFocusTarget.CloseButton -> runCatching { initialFocus.requestFocus(); true }.getOrDefault(false)
+        }
+        if (!resolved) {
+            runCatching { initialFocus.requestFocus() }
+        }
+        pendingFocus = null
+    }
 
     Column(
         Modifier
@@ -1594,6 +2112,7 @@ private fun QueuePanel(
                     icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
                     compact = true,
                     accentColor = accent,
+                    modifier = Modifier.focusRequester(saveBtnFocus),
                     onClick = onSavePlaylist,
                 )
             }
@@ -1602,7 +2121,18 @@ private fun QueuePanel(
                     label = "Clear",
                     compact = true,
                     accentColor = accent,
-                    onClick = onClearUpcoming,
+                    onClick = {
+                        // Pre-transfer focus BEFORE Clear unmounts itself
+                        val curEntry = entries.getOrNull(playbackState.currentIndex)
+                        pendingFocus = if (entries.isNotEmpty()) QueueFocusTarget.SaveButton else QueueFocusTarget.CloseButton
+                        val moved = runCatching { saveBtnFocus.requestFocus(); true }.getOrDefault(false)
+                        if (!moved && curEntry != null) {
+                            runCatching { rowRequesters[curEntry.uid]?.requestFocus() }
+                        } else if (!moved) {
+                            runCatching { initialFocus.requestFocus() }
+                        }
+                        onClearUpcoming()
+                    },
                 )
             }
         }
@@ -1617,6 +2147,7 @@ private fun QueuePanel(
         Spacer(Modifier.height(8.dp))
         LazyColumn(
             state = listState,
+            modifier = Modifier.onFocusChanged { listHasFocus = it.hasFocus },
             contentPadding = PaddingValues(bottom = 12.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
@@ -1624,6 +2155,8 @@ private fun QueuePanel(
                 val item = entry.track
                 val isCurrent = idx == playbackState.currentIndex
                 val isArmed = reorderMode && armedUid == entry.uid
+                val rowRequester = rowRequesters.getOrPut(entry.uid) { FocusRequester() }
+                val removeRequester = removeRequesters.getOrPut(entry.uid) { FocusRequester() }
                 var focused by remember { mutableStateOf(false) }
 
                 Row(
@@ -1634,6 +2167,7 @@ private fun QueuePanel(
                     Surface(
                         modifier = Modifier
                             .weight(1f)
+                            .focusRequester(rowRequester)
                             .graphicsLayer {
                                 scaleX = if (isArmed) 1.03f else 1f
                                 scaleY = if (isArmed) 1.03f else 1f
@@ -1648,11 +2182,31 @@ private fun QueuePanel(
                                 if (ev.type == KeyEventType.KeyDown && isArmed) {
                                     when (ev.key) {
                                         Key.DirectionUp -> {
-                                            if (idx > 0) onMoveItem(idx, idx - 1)
+                                            if (idx > 0) {
+                                                val newIdx = idx - 1
+                                                onMoveItem(idx, newIdx)
+                                                scope.launch {
+                                                    if (listState.layoutInfo.visibleItemsInfo.none { it.index == newIdx }) {
+                                                        runCatching { listState.animateScrollToItem((newIdx - 1).coerceAtLeast(0)) }
+                                                    }
+                                                    withFrameNanos {}
+                                                    runCatching { rowRequester.requestFocus() }
+                                                }
+                                            }
                                             true
                                         }
                                         Key.DirectionDown -> {
-                                            if (idx < entries.lastIndex) onMoveItem(idx, idx + 1)
+                                            if (idx < entries.lastIndex) {
+                                                val newIdx = idx + 1
+                                                onMoveItem(idx, newIdx)
+                                                scope.launch {
+                                                    if (listState.layoutInfo.visibleItemsInfo.none { it.index == newIdx }) {
+                                                        runCatching { listState.animateScrollToItem((newIdx - 1).coerceAtLeast(0)) }
+                                                    }
+                                                    withFrameNanos {}
+                                                    runCatching { rowRequester.requestFocus() }
+                                                }
+                                            }
                                             true
                                         }
                                         Key.DirectionLeft, Key.DirectionRight -> true
@@ -1750,8 +2304,33 @@ private fun QueuePanel(
                         Surface(
                             modifier = Modifier
                                 .size(30.dp)
+                                .focusRequester(removeRequester)
                                 .onFocusChanged { removeFocused = it.isFocused }
-                                .clickable { onRemove(idx) },
+                                .clickable {
+                                    // Two-phase pre-removal focus transfer: move focus BEFORE unmounting item!
+                                    val remaining = entries.filterIndexed { i, _ -> i != idx }
+                                    val newCurIdx = if (idx < playbackState.currentIndex) {
+                                        playbackState.currentIndex - 1
+                                    } else {
+                                        playbackState.currentIndex
+                                    }
+                                    val target = if (remaining.isEmpty()) {
+                                        QueueFocusTarget.CloseButton
+                                    } else {
+                                        val targetIdx = if (idx < remaining.size) idx else remaining.lastIndex
+                                        val targetUid = remaining[targetIdx].uid
+                                        if (targetIdx != newCurIdx) QueueFocusTarget.Remove(targetUid)
+                                        else QueueFocusTarget.Row(targetUid)
+                                    }
+                                    pendingFocus = target
+                                    when (target) {
+                                        is QueueFocusTarget.Remove -> runCatching { removeRequesters[target.uid]?.requestFocus() }
+                                        is QueueFocusTarget.Row -> runCatching { rowRequesters[target.uid]?.requestFocus() }
+                                        QueueFocusTarget.SaveButton -> runCatching { saveBtnFocus.requestFocus() }
+                                        QueueFocusTarget.CloseButton -> runCatching { initialFocus.requestFocus() }
+                                    }
+                                    onRemove(idx)
+                                },
                             shape = RoundedCornerShape(8.dp),
                             color = if (removeFocused) Color(0xFFFF5C5C) else Color(0x22FFFFFF),
                             border = if (removeFocused) BorderStroke(1.5.dp, Color(0xFFFF9090)) else null,
@@ -1776,6 +2355,8 @@ private fun QueuePanel(
 private fun ToolsSidePanel(
     playbackState: PlaybackUiState,
     ambientEnabledSetting: Boolean,
+    vuMeterTheme: VuMeterTheme,
+    cinemaLyricsEnabled: Boolean,
     videoExtras: List<PlexMetadata>,
     accent: Color,
     initialFocus: FocusRequester,
@@ -1786,12 +2367,16 @@ private fun ToolsSidePanel(
     onDropBookmark: () -> Unit,
     onJumpBookmark: () -> Unit,
     onClearBookmark: () -> Unit,
+    onCycleVuTheme: () -> Unit,
+    onToggleCinemaLyrics: () -> Unit,
     onWatchVideo: () -> Unit,
     onEnterAmbient: () -> Unit,
     onClose: () -> Unit,
 ) {
     val speedOptions = remember { listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f) }
     val scrollState = rememberScrollState()
+    val abToggleFocus = remember { FocusRequester() }
+    val dropBookmarkFocus = remember { FocusRequester() }
 
     Column(
         Modifier
@@ -1865,7 +2450,9 @@ private fun ToolsSidePanel(
                     compact = true,
                     selected = loopA != null,
                     accentColor = accent,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .focusRequester(abToggleFocus),
                     onClick = onToggleAbLoop,
                 )
                 if (loopA != null && loopB == null) {
@@ -1873,7 +2460,10 @@ private fun ToolsSidePanel(
                         label = "Reset",
                         compact = true,
                         accentColor = accent,
-                        onClick = onClearAbLoop,
+                        onClick = {
+                            runCatching { abToggleFocus.requestFocus() }
+                            onClearAbLoop()
+                        },
                     )
                 }
             }
@@ -1908,7 +2498,9 @@ private fun ToolsSidePanel(
                     icon = Icons.Rounded.Bookmark,
                     compact = true,
                     accentColor = accent,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .focusRequester(dropBookmarkFocus),
                     onClick = onDropBookmark,
                 )
             }
@@ -1927,7 +2519,10 @@ private fun ToolsSidePanel(
                         label = "Clear",
                         compact = true,
                         accentColor = accent,
-                        onClick = onClearBookmark,
+                        onClick = {
+                            runCatching { dropBookmarkFocus.requestFocus() }
+                            onClearBookmark()
+                        },
                     )
                 }
             }
@@ -1945,17 +2540,35 @@ private fun ToolsSidePanel(
                 )
             }
 
-            // Guaranteed unclipped OLED Ambient launch
-            if (ambientEnabledSetting) {
-                AmpPillButton(
-                    label = "OLED Ambient Mode",
-                    icon = Icons.Rounded.AutoAwesome,
-                    compact = true,
-                    accentColor = accent,
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = onEnterAmbient,
-                )
-            }
+            // Cinema & Studio Theme Options
+            Text("Studio Display", style = MaterialTheme.typography.labelMedium, color = accent)
+            AmpPillButton(
+                label = "VU Glass: ${vuMeterTheme.label}",
+                icon = Icons.Rounded.Equalizer,
+                compact = true,
+                accentColor = accent,
+                modifier = Modifier.fillMaxWidth(),
+                onClick = onCycleVuTheme,
+            )
+            AmpPillButton(
+                label = "Cinema Lyrics: ${if (cinemaLyricsEnabled) "ON" else "OFF"}",
+                icon = Icons.Rounded.Lyrics,
+                compact = true,
+                selected = cinemaLyricsEnabled,
+                accentColor = accent,
+                modifier = Modifier.fillMaxWidth(),
+                onClick = onToggleCinemaLyrics,
+            )
+            // Always allow launching Cinema Screensaver manually
+            AmpPillButton(
+                label = "Launch Cinema Mode",
+                icon = Icons.Rounded.AutoAwesome,
+                compact = true,
+                selected = ambientEnabledSetting,
+                accentColor = accent,
+                modifier = Modifier.fillMaxWidth(),
+                onClick = onEnterAmbient,
+            )
         }
     }
 }

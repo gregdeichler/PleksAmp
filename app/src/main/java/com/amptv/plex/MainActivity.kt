@@ -8,6 +8,9 @@ import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -25,6 +28,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -40,27 +44,29 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import coil3.compose.setSingletonImageLoaderFactory
 import com.amptv.plex.audio.PlaybackController
@@ -74,11 +80,15 @@ import com.amptv.plex.ui.components.QuickActionDialog
 import com.amptv.plex.ui.components.QuickActionTarget
 import com.amptv.plex.ui.components.SavePlaylistDialog
 import com.amptv.plex.ui.components.ServerLibrarySwitcherDialog
+import com.amptv.plex.ui.components.visualizers.LiquidCinemaMeshBackdrop
+import com.amptv.plex.ui.components.visualizers.rememberAnimatedDynamicPalette
+import com.amptv.plex.ui.components.visualizers.rememberCinemaVisualClock
 import com.amptv.plex.ui.screens.AlbumDetailScreen
 import com.amptv.plex.ui.screens.AlbumsScreen
 import com.amptv.plex.ui.screens.ArtistDetailScreen
 import com.amptv.plex.ui.screens.ArtistsScreen
 import com.amptv.plex.ui.screens.AuthScreen
+import com.amptv.plex.ui.screens.CinemaMediaHudEvent
 import com.amptv.plex.ui.screens.ConnectRoomsModal
 import com.amptv.plex.ui.screens.ContainerBrowseMode
 import com.amptv.plex.ui.screens.FolderDetailScreen
@@ -100,11 +110,13 @@ import com.amptv.plex.update.UpdateUiState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.sin
 
 private sealed interface DetailRoute {
     data class Album(val ratingKey: String) : DetailRoute
@@ -136,6 +148,16 @@ class MainActivity : ComponentActivity() {
     private lateinit var playbackController: PlaybackController
     private val deepLinkUri = MutableStateFlow<Uri?>(null)
     private val voiceShortcutTick = MutableStateFlow(0)
+    private val _cinemaMediaHud = MutableStateFlow<CinemaMediaHudEvent?>(null)
+    val cinemaMediaHud: StateFlow<CinemaMediaHudEvent?> = _cinemaMediaHud.asStateFlow()
+    private var hudSeq = 1L
+    @Volatile var isCinemaModeActive: Boolean = false
+
+    private fun emitCinemaHud(label: String, subtitle: String = "") {
+        if (isCinemaModeActive) {
+            _cinemaMediaHud.value = CinemaMediaHudEvent(id = hudSeq++, label = label, subtitle = subtitle)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -156,6 +178,9 @@ class MainActivity : ComponentActivity() {
                     paletteCache = app.paletteCache,
                     deepLinkFlow = deepLinkUri,
                     voiceShortcutFlow = voiceShortcutTick,
+                    cinemaMediaHudFlow = cinemaMediaHud,
+                    onClearCinemaHud = { _cinemaMediaHud.value = null },
+                    onCinemaActiveChanged = { isCinemaModeActive = it },
                     onConsumeDeepLink = { deepLinkUri.value = null },
                 )
             }
@@ -186,23 +211,29 @@ class MainActivity : ComponentActivity() {
             KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
             KeyEvent.KEYCODE_MEDIA_PLAY,
             KeyEvent.KEYCODE_MEDIA_PAUSE -> {
+                val wasPlaying = playbackController.state.value.isPlaying
                 playbackController.togglePlayPause()
+                emitCinemaHud(if (wasPlaying) "Paused" else "Playing", playbackController.state.value.currentTrack?.title.orEmpty())
                 true
             }
             KeyEvent.KEYCODE_MEDIA_NEXT -> {
                 playbackController.skipNext()
+                emitCinemaHud("Next Track", playbackController.state.value.nextTrack?.title.orEmpty())
                 true
             }
             KeyEvent.KEYCODE_MEDIA_PREVIOUS -> {
                 playbackController.skipPrevious()
+                emitCinemaHud("Previous Track")
                 true
             }
             KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
                 playbackController.seekBy(15_000L)
+                emitCinemaHud("+15s")
                 true
             }
             KeyEvent.KEYCODE_MEDIA_REWIND -> {
                 playbackController.seekBy(-15_000L)
+                emitCinemaHud("−15s")
                 true
             }
             KeyEvent.KEYCODE_MEDIA_STOP -> {
@@ -225,6 +256,9 @@ private fun AmpTvRoot(
     paletteCache: PaletteCache,
     deepLinkFlow: StateFlow<Uri?>,
     voiceShortcutFlow: StateFlow<Int>,
+    cinemaMediaHudFlow: StateFlow<CinemaMediaHudEvent?>,
+    onClearCinemaHud: () -> Unit,
+    onCinemaActiveChanged: (Boolean) -> Unit,
     onConsumeDeepLink: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -278,28 +312,98 @@ private fun AmpTvRoot(
     var showServerLibrarySwitcher by remember { mutableStateOf(false) }
     var showConnectModal by remember { mutableStateOf(false) }
     var triggerVoiceOnSearchEntry by remember { mutableStateOf(false) }
-    val focusManager = LocalFocusManager.current
+    var isCinemaMode by remember { mutableStateOf(false) }
+    var pendingTabFocusTick by remember { mutableIntStateOf(0) }
+    var previousStackDepth by remember { mutableIntStateOf(0) }
+    var wasShowingPreview by remember { mutableStateOf(false) }
     val navRailFocusRequester = remember { FocusRequester() }
+    val baseTabGroupRequester = remember { FocusRequester() }
+    val routeGroupRequesters = remember { mutableMapOf<DetailRoute, FocusRequester>() }
     val nowPlayingPrimaryFocus = remember { FocusRequester() }
+    val miniBarGroupRequester = remember { FocusRequester() }
+
+    fun requesterFor(route: DetailRoute): FocusRequester =
+        routeGroupRequesters.getOrPut(route) { FocusRequester() }
+
+    val activeRoute = backStack.lastOrNull()
+    val activeContentGroupRequester = if (activeRoute != null) requesterFor(activeRoute) else baseTabGroupRequester
+    val effectiveCinemaMode = isCinemaMode && selectedTab == NavTab.NOW_PLAYING && activeRoute == null && playbackState.currentTrack != null
+
+    LaunchedEffect(effectiveCinemaMode) {
+        onCinemaActiveChanged(effectiveCinemaMode)
+    }
+    LaunchedEffect(selectedTab, activeRoute) {
+        if (selectedTab != NavTab.NOW_PLAYING || activeRoute != null) {
+            isCinemaMode = false
+        }
+    }
 
     LaunchedEffect(voiceTick) {
         if (voiceTick > 0) {
             backStack.clear()
             selectedTab = NavTab.SEARCH
             triggerVoiceOnSearchEntry = true
+            pendingTabFocusTick++
         }
     }
 
     fun pushRoute(route: DetailRoute) {
         if (backStack.lastOrNull() != route) {
+            val outgoing = backStack.lastOrNull()?.let { requesterFor(it) } ?: baseTabGroupRequester
+            runCatching { outgoing.saveFocusedChild() }
             backStack.add(route)
         }
     }
 
     fun popRoute() {
         if (backStack.isNotEmpty()) {
-            backStack.removeAt(backStack.lastIndex)
+            val removed = backStack.removeAt(backStack.lastIndex)
+            routeGroupRequesters.remove(removed)
         }
+    }
+
+    // Layered back-stack focus push/pop choreography
+    LaunchedEffect(backStack.size, activeRoute) {
+        val currentDepth = backStack.size
+        withFrameNanos {}
+        if (currentDepth < previousStackDepth) {
+            val restored = runCatching { activeContentGroupRequester.restoreFocusedChild() }.getOrDefault(false)
+            if (!restored) {
+                runCatching { activeContentGroupRequester.requestFocus() }
+            }
+        } else if (currentDepth > previousStackDepth && activeRoute != null) {
+            runCatching { requesterFor(activeRoute).requestFocus() }
+        }
+        previousStackDepth = currentDepth
+    }
+
+    // Consistent tab selection focus entry
+    LaunchedEffect(selectedTab, pendingTabFocusTick) {
+        if (pendingTabFocusTick > 0) {
+            withFrameNanos {}
+            if (selectedTab == NavTab.NOW_PLAYING) {
+                runCatching { nowPlayingPrimaryFocus.requestFocus() }
+            } else {
+                val restored = runCatching { baseTabGroupRequester.restoreFocusedChild() }.getOrDefault(false)
+                if (!restored) runCatching { baseTabGroupRequester.requestFocus() }
+            }
+        }
+    }
+
+    // Screensaver preview focus restore
+    LaunchedEffect(showScreensaverPreview) {
+        if (wasShowingPreview && !showScreensaverPreview) {
+            withFrameNanos {}
+            val restored = runCatching { activeContentGroupRequester.restoreFocusedChild() }.getOrDefault(false)
+            if (!restored) runCatching { activeContentGroupRequester.requestFocus() }
+        }
+        wasShowingPreview = showScreensaverPreview
+    }
+
+    // Refocus cleanly when server/library context changes (key remount)
+    LaunchedEffect(activeSession.machineIdentifier, activeSession.musicSectionId, libraryContextVersion) {
+        withFrameNanos {}
+        runCatching { baseTabGroupRequester.requestFocus() }
     }
 
     BackHandler(
@@ -530,49 +634,35 @@ private fun AmpTvRoot(
     val updateReadyRelease = (updateState as? UpdateUiState.UpdateAvailable)?.release
     val hasActiveConnectOrSync = lanState.running || syncStatus.role != com.amptv.plex.lan.SyncRole.NONE
 
+    val cinemaNavProgress by animateFloatAsState(
+        targetValue = if (effectiveCinemaMode) 1f else 0f,
+        animationSpec = tween(durationMillis = 750, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)),
+        label = "cinemaNavProg",
+    )
+    val isFullBleedNowPlaying = selectedTab == NavTab.NOW_PLAYING && activeRoute == null
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(AmpColors.Obsidian),
     ) {
-        Row(modifier = Modifier.fillMaxSize()) {
-            val activeRoute = backStack.lastOrNull()
-            AmpNavRail(
-                selectedTab = selectedTab,
-                hasActiveTrack = playbackState.currentTrack != null,
-                isPlaying = playbackState.isPlaying,
-                showUpdateDot = updateReadyRelease != null,
-                accentColor = activeAccent,
-                navFocusRequester = navRailFocusRequester,
-                onExitRight = {
-                    if (activeRoute == null && selectedTab == NavTab.NOW_PLAYING) {
-                        runCatching { nowPlayingPrimaryFocus.requestFocus(); true }.getOrElse {
-                            runCatching {
-                                focusManager.moveFocus(FocusDirection.Right) ||
-                                    focusManager.moveFocus(FocusDirection.Next)
-                            }.getOrDefault(false)
-                        }
-                    } else {
-                        runCatching {
-                            focusManager.moveFocus(FocusDirection.Right) ||
-                                focusManager.moveFocus(FocusDirection.Next)
-                        }.getOrDefault(false)
-                    }
+        val underlyingCanFocus = !showScreensaverPreview
+        // Full-bleed viewport Box: NowPlaying draws edge-to-edge 960x540dp beneath sliding AmpNavRail!
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .focusProperties {
+                    canFocus = underlyingCanFocus
+                    enter = { if (!underlyingCanFocus) FocusRequester.Cancel else FocusRequester.Default }
                 },
-                onSelectTab = { tab ->
-                    backStack.clear()
-                    pendingQuickAction = null
-                    selectedTab = tab
-                },
-            )
-
-            // Column hosts Screen Area (weight 1f) + Docked MiniPlayerBar so MiniPlayerBar NEVER overlaps buttons!
+        ) {
+            // Content Column (padded by 80dp except when full-bleed NowPlaying handles its own inset)
             Column(
                 modifier = Modifier
-                    .weight(1f)
-                    .fillMaxSize(),
+                    .fillMaxSize()
+                    .padding(start = if (isFullBleedNowPlaying) 0.dp else 80.dp),
             ) {
-                val route = backStack.lastOrNull()
+                val route = activeRoute
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -582,17 +672,11 @@ private fun AmpTvRoot(
                         modifier = Modifier
                             .fillMaxSize()
                             .graphicsLayer { alpha = if (route != null) 0f else 1f }
+                            .focusRequester(baseTabGroupRequester)
                             .focusProperties {
                                 enter = { if (route != null) FocusRequester.Cancel else FocusRequester.Default }
                             }
-                            .onKeyEvent { ev ->
-                                if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
-                                    val moved = runCatching { focusManager.moveFocus(FocusDirection.Left) }.getOrDefault(false)
-                                    if (moved) true else runCatching { navRailFocusRequester.requestFocus(); true }.getOrDefault(false)
-                                } else {
-                                    false
-                                }
-                            }
+                            .focusRestorer()
                             .focusGroup(),
                     ) {
                     key(activeSession.machineIdentifier, activeSession.musicSectionId, libraryContextVersion) {
@@ -696,6 +780,13 @@ private fun AmpTvRoot(
                                     pushRoute(DetailRoute.VideoPlayer(videos, startIdx, artistName))
                                 },
                                 hasActiveConnectOrSync = hasActiveConnectOrSync,
+                                cinemaMode = effectiveCinemaMode,
+                                onCinemaModeChange = { isCinemaMode = it },
+                                cinemaTimeout = activeSession.cinemaTimeout,
+                                cinemaLyricsEnabled = activeSession.cinemaLyricsEnabled,
+                                vuMeterTheme = activeSession.vuMeterTheme,
+                                cinemaMediaHudFlow = cinemaMediaHudFlow,
+                                onClearCinemaHud = onClearCinemaHud,
                                 primaryFocusRequester = nowPlayingPrimaryFocus,
                             )
                             NavTab.SETTINGS -> SettingsScreen(
@@ -705,7 +796,10 @@ private fun AmpTvRoot(
                                 onOpenProfileSwitch = { pushRoute(DetailRoute.ProfileSwitch) },
                                 onOpenServerLibrarySwitcher = { showServerLibrarySwitcher = true },
                                 onOpenConnectModal = { showConnectModal = true },
-                                onPreviewScreensaver = { showScreensaverPreview = true },
+                                onPreviewScreensaver = {
+                                    runCatching { activeContentGroupRequester.saveFocusedChild() }
+                                    showScreensaverPreview = true
+                                },
                                 onSignedOut = {
                                     backStack.clear()
                                     selectedTab = NavTab.HOME
@@ -715,22 +809,24 @@ private fun AmpTvRoot(
                     }
                     }
 
-                    if (route != null) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(AmpColors.Obsidian)
-                                .onKeyEvent { ev ->
-                                    if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
-                                        val moved = runCatching { focusManager.moveFocus(FocusDirection.Left) }.getOrDefault(false)
-                                        if (moved) true else runCatching { navRailFocusRequester.requestFocus(); true }.getOrDefault(false)
-                                    } else {
-                                        false
+                    // Layered DetailRoute stack preserves scroll/focus of covered parent routes
+                    backStack.forEachIndexed { idx, stackRoute ->
+                        val isTop = idx == backStack.lastIndex
+                        val layerRequester = requesterFor(stackRoute)
+                        key(stackRoute) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(AmpColors.Obsidian)
+                                    .graphicsLayer { alpha = if (isTop) 1f else 0f }
+                                    .focusRequester(layerRequester)
+                                    .focusProperties {
+                                        enter = { if (!isTop) FocusRequester.Cancel else FocusRequester.Default }
                                     }
-                                }
-                                .focusGroup(),
-                        ) {
-                            key(route) {
+                                    .focusRestorer()
+                                    .focusGroup(),
+                            ) {
+                                val route = stackRoute
                                 when (route) {
                                     is DetailRoute.Album -> AlbumDetailScreen(
                                         albumRatingKey = route.ratingKey,
@@ -918,10 +1014,39 @@ private fun AmpTvRoot(
                         onTogglePlayPause = { playbackController.togglePlayPause() },
                         onSkipPrevious = { playbackController.skipPrevious() },
                         onSkipNext = { playbackController.skipNext() },
-                        navRailFocusRequester = navRailFocusRequester,
+                        miniBarGroupRequester = miniBarGroupRequester,
+                        upTargetRequester = activeContentGroupRequester,
                     )
                 }
             }
+
+            // Floating AmpNavRail slides cleanly off-screen during Cinema Mode
+            AmpNavRail(
+                selectedTab = selectedTab,
+                hasActiveTrack = playbackState.currentTrack != null,
+                isPlaying = playbackState.isPlaying,
+                showUpdateDot = updateReadyRelease != null,
+                accentColor = activeAccent,
+                navFocusRequester = navRailFocusRequester,
+                contentEntryFocusRequester = if (isFullBleedNowPlaying) nowPlayingPrimaryFocus else activeContentGroupRequester,
+                onSelectTab = { tab ->
+                    backStack.clear()
+                    pendingQuickAction = null
+                    isCinemaMode = false
+                    selectedTab = tab
+                    pendingTabFocusTick++
+                },
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .graphicsLayer {
+                        translationX = -80.dp.toPx() * cinemaNavProgress
+                        alpha = 1f - cinemaNavProgress
+                    }
+                    .focusProperties {
+                        canFocus = !effectiveCinemaMode
+                        enter = { if (effectiveCinemaMode) FocusRequester.Cancel else FocusRequester.Default }
+                    },
+            )
         }
 
         val actionTarget = pendingQuickAction
@@ -1021,6 +1146,7 @@ private fun AmpTvRoot(
         if (showScreensaverPreview) {
             ScreensaverPreviewOverlay(
                 playbackState = playbackState,
+                progressFlow = playbackController.progress,
                 repository = repository,
                 accentColor = activeAccent,
                 onDismiss = { showScreensaverPreview = false },
@@ -1051,42 +1177,46 @@ private fun AmpTvRoot(
 @Composable
 private fun ScreensaverPreviewOverlay(
     playbackState: com.amptv.plex.audio.PlaybackUiState,
+    progressFlow: StateFlow<com.amptv.plex.audio.PlaybackProgress>,
     repository: PlexRepository,
     accentColor: Color,
     onDismiss: () -> Unit,
 ) {
     val overlayFocus = remember { FocusRequester() }
+    val density = LocalDensity.current.density
     var timeText by remember { mutableStateOf("") }
     var galleryItems by remember { mutableStateOf<List<PlexMetadata>>(emptyList()) }
-    var tick by remember { mutableIntStateOf(0) }
+    var galleryTick by remember { mutableIntStateOf(0) }
+    val clock = rememberCinemaVisualClock(isPlaying = playbackState.isPlaying, active = true)
+    val animatedPalette = rememberAnimatedDynamicPalette(playbackState.palette)
+    val prog by progressFlow.collectAsState()
+    val frac = if (prog.durationMs > 0L) (prog.positionMs.toFloat() / prog.durationMs.toFloat()).coerceIn(0f, 1f) else 0f
 
     LaunchedEffect(Unit) {
+        withFrameNanos {}
         runCatching { overlayFocus.requestFocus() }
         galleryItems = runCatching {
             repository.getCachedAlbums().ifEmpty { repository.getCachedRecentAlbums() }
         }.getOrDefault(emptyList())
-        val fmt = SimpleDateFormat("h:mm a", Locale.getDefault())
+        val fmt = SimpleDateFormat("h:mm", Locale.getDefault())
         while (isActive) {
             timeText = fmt.format(Date())
-            delay(5_000L)
-            tick++
+            delay(10_000L)
+            galleryTick++
         }
     }
 
     val track = playbackState.currentTrack
-    val fallback = if (galleryItems.isNotEmpty()) galleryItems[(tick / 3) % galleryItems.size] else null
-    val artUrl = playbackState.artworkUrl ?: fallback?.let { repository.buildThumbUrl(it.bestThumb, 420) }
+    val fallback = if (galleryItems.isNotEmpty()) galleryItems[galleryTick % galleryItems.size] else null
+    val artUrl = playbackState.artworkUrl ?: fallback?.let { repository.buildThumbUrl(it.bestThumb, 560) }
     val headline = track?.title ?: fallback?.title ?: "PleksAmp Studio"
     val subline = track?.let { listOfNotNull(it.grandparentTitle, it.parentTitle).joinToString(" • ") }
         ?: fallback?.parentTitle
         ?: "OLED Ambient Screensaver"
-    val dx = (((tick % 7) - 3) * 14f)
-    val dy = ((((tick / 2) % 5) - 2) * 10f)
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF030407))
             .focusRequester(overlayFocus)
             .focusable()
             .onPreviewKeyEvent { ev ->
@@ -1096,23 +1226,49 @@ private fun ScreensaverPreviewOverlay(
                 } else false
             }
             .clickable { onDismiss() },
-        contentAlignment = Alignment.Center,
     ) {
+        LiquidCinemaMeshBackdrop(
+            palette = animatedPalette,
+            clock = clock,
+            cinemaBoost = 1f,
+            modifier = Modifier.fillMaxSize(),
+        )
+        Text(
+            text = timeText,
+            style = MaterialTheme.typography.headlineMedium.copy(
+                fontFeatureSettings = "tnum",
+                fontSize = 26.sp,
+                fontWeight = FontWeight.Light,
+            ),
+            color = AmpColors.TextPrimary.copy(alpha = 0.72f),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = 26.dp, end = 42.dp)
+                .graphicsLayer {
+                    clock.frameTick.longValue
+                    val t = clock.orbitTimeSec
+                    translationX = -sin(t * 0.055f) * 12f * density
+                    translationY = -sin(t * 0.078f + 1.05f) * 7f * density
+                },
+        )
         Row(
             modifier = Modifier
-                .padding(horizontal = 64.dp)
+                .fillMaxSize()
+                .padding(horizontal = 56.dp)
                 .graphicsLayer {
-                    translationX = dx
-                    translationY = dy
+                    clock.frameTick.longValue
+                    val t = clock.orbitTimeSec
+                    translationX = sin(t * 0.055f) * 20f * density
+                    translationY = sin(t * 0.078f + 1.05f) * 12f * density
                 },
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(36.dp),
+            horizontalArrangement = Arrangement.spacedBy(38.dp),
         ) {
             if (artUrl != null) {
                 Surface(
-                    modifier = Modifier.size(210.dp),
-                    shape = RoundedCornerShape(18.dp),
-                    border = BorderStroke(1.dp, Color(0x33FFFFFF)),
+                    modifier = Modifier.size(224.dp),
+                    shape = RoundedCornerShape(22.dp),
+                    border = BorderStroke(1.dp, Color(0x38FFFFFF)),
                     shadowElevation = 24.dp,
                 ) {
                     AsyncImage(
@@ -1121,32 +1277,42 @@ private fun ScreensaverPreviewOverlay(
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
                             .fillMaxSize()
-                            .clip(RoundedCornerShape(18.dp)),
+                            .clip(RoundedCornerShape(22.dp)),
                     )
                 }
             }
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = timeText,
-                    style = MaterialTheme.typography.displaySmall,
+                    text = if (track != null && playbackState.isPlaying) "NOW PLAYING  •  ${playbackState.audioBadge.ifBlank { "LOSSLESS" }}" else "PLEKSAMP GALLERY",
+                    style = MaterialTheme.typography.labelMedium,
                     color = accentColor,
                 )
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(6.dp))
                 Text(
                     text = headline,
-                    style = MaterialTheme.typography.headlineLarge,
+                    style = MaterialTheme.typography.displaySmall,
                     color = AmpColors.TextPrimary,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     text = subline,
-                    style = MaterialTheme.typography.headlineSmall,
+                    style = MaterialTheme.typography.titleLarge,
                     color = AmpColors.TextSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(16.dp))
+                LinearProgressIndicator(
+                    progress = { frac },
+                    color = accentColor,
+                    trackColor = Color(0x33FFFFFF),
+                    modifier = Modifier
+                        .fillMaxWidth(0.84f)
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(99.dp)),
+                )
+                Spacer(Modifier.height(12.dp))
                 Text(
                     text = "Press any button to exit preview",
                     style = MaterialTheme.typography.labelMedium,

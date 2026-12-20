@@ -29,8 +29,6 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -51,6 +49,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
@@ -60,6 +59,7 @@ import com.amptv.plex.data.plex.PlexMetadata
 import com.amptv.plex.data.repository.PlexRepository
 import com.amptv.plex.discovery.MixStyle
 import com.amptv.plex.ui.components.AmpPillButton
+import com.amptv.plex.ui.components.AmpTvTextField
 import com.amptv.plex.ui.theme.AmpColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -97,6 +97,7 @@ fun SonicAdventureScreen(
     var targetCount by remember { mutableIntStateOf(50) }
 
     val gridFirstFocus = remember { FocusRequester() }
+    val searchFieldFocus = remember { FocusRequester() }
 
     LaunchedEffect(sectionId, searchQuery, seedTypeArtists) {
         loadingGrid = true
@@ -227,7 +228,12 @@ fun SonicAdventureScreen(
                         compact = true,
                         selected = true,
                         accentColor = accentColor,
-                        onClick = { seeds.removeAll { it.resolvedRatingKey == seed.resolvedRatingKey } },
+                        onClick = {
+                            if (seeds.size <= 1) {
+                                runCatching { searchFieldFocus.requestFocus() }
+                            }
+                            seeds.removeAll { it.resolvedRatingKey == seed.resolvedRatingKey }
+                        },
                     )
                 }
             }
@@ -240,20 +246,13 @@ fun SonicAdventureScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            OutlinedTextField(
+            AmpTvTextField(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
-                singleLine = true,
-                placeholder = { Text("Filter artists or tracks…", color = AmpColors.TextMuted) },
-                shape = RoundedCornerShape(12.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = accentColor,
-                    unfocusedBorderColor = AmpColors.Divider,
-                    focusedTextColor = AmpColors.TextPrimary,
-                    unfocusedTextColor = AmpColors.TextPrimary,
-                    focusedContainerColor = AmpColors.Surface,
-                    unfocusedContainerColor = AmpColors.Surface,
-                ),
+                placeholder = "Filter artists or tracks…",
+                accentColor = accentColor,
+                imeAction = ImeAction.Search,
+                outerFocusRequester = searchFieldFocus,
                 modifier = Modifier.weight(1f),
             )
             if (mode == MixBuilderMode.SONIC_ADVENTURE) {

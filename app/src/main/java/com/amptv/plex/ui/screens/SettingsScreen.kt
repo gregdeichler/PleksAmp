@@ -5,6 +5,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -41,8 +42,6 @@ import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -53,9 +52,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -70,7 +75,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -83,13 +88,17 @@ import com.amptv.plex.data.local.AudioOutputMode
 import com.amptv.plex.data.local.EqPreset
 import com.amptv.plex.data.repository.PlexRepository
 import com.amptv.plex.ui.components.AmpPillButton
+import com.amptv.plex.ui.components.AmpTvTextField
 import com.amptv.plex.ui.theme.AmpColors
 import com.amptv.plex.update.UpdateUiState
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.ln
 import kotlin.math.roundToInt
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun SettingsScreen(
     session: AmpSession,
@@ -112,63 +121,104 @@ fun SettingsScreen(
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var lastCrash by remember { mutableStateOf(app?.readLastCrashSummary()) }
     var showLbDialog by remember { mutableStateOf(false) }
+    var wasShowingLb by remember { mutableStateOf(false) }
     var showLfmDialog by remember { mutableStateOf(false) }
+    var wasShowingLfm by remember { mutableStateOf(false) }
 
     val listState = rememberLazyListState()
+    val sectionFocusRequesters = remember { List(7) { FocusRequester() } }
+    val lfmBtnFocus = remember { FocusRequester() }
+    val phoneTokenFocus = remember { FocusRequester() }
+
+    LaunchedEffect(showLbDialog) {
+        if (wasShowingLb && !showLbDialog) {
+            withFrameNanos {}
+            runCatching { sectionFocusRequesters[3].requestFocus() }
+        }
+        wasShowingLb = showLbDialog
+    }
+    LaunchedEffect(showLfmDialog) {
+        if (wasShowingLfm && !showLfmDialog) {
+            withFrameNanos {}
+            runCatching { lfmBtnFocus.requestFocus() }
+        }
+        wasShowingLfm = showLfmDialog
+    }
 
     val jumpTargets = remember {
         listOf(
-            "Audio" to 1,
-            "EQ" to 2,
-            "Connect" to 3,
-            "Scrobbling" to 4,
-            "Visual" to 5,
-            "System" to 6,
-            "Updates" to 7,
+            "Audio" to 0,
+            "EQ" to 1,
+            "Connect" to 2,
+            "Scrobbling" to 3,
+            "Visual" to 4,
+            "System" to 5,
+            "Updates" to 6,
         )
     }
 
-    LazyColumn(
-        state = listState,
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 36.dp, vertical = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
-    ) {
-        // item index 0
-        item(key = "settings_header") {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    // Pinned header + jump pills stay outside LazyColumn so clicking a jump pill NEVER unmounts itself!
+    Column(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 36.dp, end = 36.dp, top = 18.dp, bottom = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Column {
-                        Text(
-                            text = "Settings",
-                            style = MaterialTheme.typography.displaySmall,
-                            color = AmpColors.TextPrimary,
-                        )
-                        Text(
-                            text = "PleksAmp v${BuildConfig.VERSION_NAME} • ${session.serverName ?: "Plex"} (${session.musicSectionTitle ?: "—"})",
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = accentColor,
-                        )
-                    }
+                    Text(
+                        text = "Settings",
+                        style = MaterialTheme.typography.headlineLarge,
+                        color = AmpColors.TextPrimary,
+                    )
+                    Text(
+                        text = "PleksAmp v${BuildConfig.VERSION_NAME} • ${session.serverName ?: "Plex"} (${session.musicSectionTitle ?: "—"})",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = accentColor,
+                        modifier = Modifier.padding(bottom = 3.dp),
+                    )
                 }
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    itemsIndexed(jumpTargets, key = { _, p -> "jmp_${p.first}" }) { _, (label, targetIdx) ->
-                        AmpPillButton(
-                            label = label,
-                            compact = true,
-                            accentColor = accentColor,
-                            onClick = { scope.launch { listState.animateScrollToItem(targetIdx) } },
-                        )
-                    }
+            }
+            LazyRow(
+                modifier = Modifier.focusRestorer(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                itemsIndexed(jumpTargets, key = { _, p -> "jmp_${p.first}" }) { _, (label, targetIdx) ->
+                    AmpPillButton(
+                        label = label,
+                        compact = true,
+                        accentColor = accentColor,
+                        onClick = {
+                            scope.launch {
+                                listState.scrollToItem(targetIdx)
+                                snapshotFlow { listState.layoutInfo.visibleItemsInfo.any { it.index == targetIdx } }
+                                    .first { it }
+                                withFrameNanos {}
+                                runCatching { sectionFocusRequesters[targetIdx].requestFocus() }
+                            }
+                        },
+                    )
                 }
             }
         }
 
-        // item index 1: Audio Engine & DSP Tuning
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 36.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
+        ) {
+        // item index 0: Audio Engine & DSP Tuning
         item(key = "settings_audio") {
             val nonPcm = session.audioOutputMode != AudioOutputMode.PCM_DIRECT
             val dspBypassed = session.pureDirectEnabled || nonPcm
@@ -222,22 +272,10 @@ fun SettingsScreen(
 
             SettingsCard(title = "Audio Engine & Tuning", subtitle = directSubtitle) {
                 val outputWarn = telemetry.outputModeWarning
-                if (!outputWarn.isNullOrBlank()) {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = AmpColors.ErrorSoft.copy(alpha = 0.14f),
-                        border = BorderStroke(1.dp, AmpColors.ErrorSoft.copy(alpha = 0.55f)),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(
-                            text = outputWarn,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = AmpColors.ErrorSoft,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        )
-                    }
-                }
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                LazyRow(
+                    modifier = Modifier.focusRestorer { sectionFocusRequesters[0] },
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
                     item(key = "audio_output_mode_cycle") {
                         AmpPillButton(
                             label = "Output: ${session.audioOutputMode.label}",
@@ -245,6 +283,7 @@ fun SettingsScreen(
                             compact = true,
                             selected = nonPcm,
                             accentColor = accentColor,
+                            modifier = Modifier.focusRequester(sectionFocusRequesters[0]),
                             onClick = { scope.launch { repository.setAudioOutputMode(session.audioOutputMode.next()) } },
                         )
                     }
@@ -306,7 +345,10 @@ fun SettingsScreen(
                         )
                     }
                 }
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                LazyRow(
+                    modifier = Modifier.focusRestorer(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     item(key = "preamp_minus") {
                         AmpPillButton(
                             label = "Preamp -0.5",
@@ -391,10 +433,25 @@ fun SettingsScreen(
                         )
                     }
                 }
+                if (!outputWarn.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = AmpColors.ErrorSoft.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, AmpColors.ErrorSoft.copy(alpha = 0.55f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = outputWarn,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = AmpColors.ErrorSoft,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        )
+                    }
+                }
             }
         }
 
-        // item index 2: 10-Band EQ
+        // item index 1: 10-Band EQ
         item(key = "settings_eq") {
             val nonPcm = session.audioOutputMode != AudioOutputMode.PCM_DIRECT
             val dspBypassed = session.pureDirectEnabled || nonPcm
@@ -405,13 +462,17 @@ fun SettingsScreen(
                 else -> "Preset: ${session.eqPreset.label} • Select any band and press OK, then ▲/▼ to tune (-12 to +12 dB)"
             }
             SettingsCard(title = "10-Band Parametric EQ & Acoustic DSP", subtitle = eqSubtitle) {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    itemsIndexed(EqPreset.entries, key = { _, p -> p.name }) { _, preset ->
+                LazyRow(
+                    modifier = Modifier.focusRestorer { sectionFocusRequesters[1] },
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    itemsIndexed(EqPreset.entries, key = { _, p -> p.name }) { idx, preset ->
                         AmpPillButton(
                             label = preset.label,
                             compact = true,
                             selected = session.eqPreset == preset && !dspBypassed,
                             accentColor = accentColor,
+                            modifier = if (idx == 0) Modifier.focusRequester(sectionFocusRequesters[1]) else Modifier,
                             onClick = {
                                 if (nonPcm) {
                                     val msg = "Switch Output Mode to PCM to use EQ & DSP"
@@ -504,7 +565,10 @@ fun SettingsScreen(
                 "Off by default for zero idle sockets. Enable to use Phone Web Remote QR, Plex Companion Cast, or Whole-Home Sync."
             }
             SettingsCard(title = "Connect, Phone Web Remote & Multi-Box Sync", subtitle = lanSub) {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                LazyRow(
+                    modifier = Modifier.focusRestorer { sectionFocusRequesters[2] },
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
                     item(key = "lan_toggle") {
                         AmpPillButton(
                             label = "TV LAN Server: ${if (session.lanServerEnabled) "ON" else "OFF"}",
@@ -512,6 +576,7 @@ fun SettingsScreen(
                             compact = true,
                             selected = session.lanServerEnabled,
                             accentColor = accentColor,
+                            modifier = Modifier.focusRequester(sectionFocusRequesters[2]),
                             onClick = { scope.launch { repository.setLanServerEnabled(!session.lanServerEnabled) } },
                         )
                     }
@@ -591,7 +656,10 @@ fun SettingsScreen(
                 subtitle = "$lbSummary  •  $lfmSummary  •  Offline Queue: $pendingScrobbles" +
                     (scrobbleStatus?.let { " • $it" }.orEmpty()),
             ) {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                LazyRow(
+                    modifier = Modifier.focusRestorer { sectionFocusRequesters[3] },
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
                     item(key = "lb_btn") {
                         AmpPillButton(
                             label = if (session.listenBrainzEnabled) "ListenBrainz: ON" else "Connect ListenBrainz",
@@ -599,6 +667,7 @@ fun SettingsScreen(
                             compact = true,
                             selected = session.listenBrainzEnabled,
                             accentColor = accentColor,
+                            modifier = Modifier.focusRequester(sectionFocusRequesters[3]),
                             onClick = { showLbDialog = true },
                         )
                     }
@@ -609,6 +678,7 @@ fun SettingsScreen(
                             compact = true,
                             selected = session.lastFmEnabled,
                             accentColor = accentColor,
+                            modifier = Modifier.focusRequester(lfmBtnFocus),
                             onClick = { showLfmDialog = true },
                         )
                     }
@@ -618,6 +688,7 @@ fun SettingsScreen(
                             icon = Icons.Rounded.QrCode2,
                             compact = true,
                             accentColor = accentColor,
+                            modifier = Modifier.focusRequester(phoneTokenFocus),
                             onClick = onOpenConnectModal,
                         )
                     }
@@ -629,6 +700,7 @@ fun SettingsScreen(
                                 compact = true,
                                 accentColor = accentColor,
                                 onClick = {
+                                    runCatching { phoneTokenFocus.requestFocus() }
                                     app?.scrobbleManager?.flushPendingNow()
                                     statusMessage = "Flushing queued offline scrobbles…"
                                 },
@@ -639,50 +711,85 @@ fun SettingsScreen(
             }
         }
 
-        // item index 5: Visual & Screensaver
+        // item index 4: Visual & Screensaver
         item(key = "settings_visual") {
             SettingsCard(
                 title = "Visual Experience & TV Screensaver",
-                subtitle = "Stage visualizer, OLED protection & Android TV Daydream ('PleksAmp Studio Screensaver')",
+                subtitle = "7-mode Studio Visualizers, VU glass theme, Cinema timeout & Android TV Daydream",
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    AmpPillButton(
-                        label = "Visualizer: ${session.visualizerMode.label}",
-                        icon = Icons.Rounded.GraphicEq,
-                        selected = true,
-                        accentColor = accentColor,
-                        onClick = { scope.launch { repository.setVisualizerMode(session.visualizerMode.next()) } },
-                    )
-                    AmpPillButton(
-                        label = "OLED Ambient Mode: ${if (session.ambientModeEnabled) "ON" else "OFF"}",
-                        icon = Icons.Rounded.AutoAwesome,
-                        selected = session.ambientModeEnabled,
-                        accentColor = accentColor,
-                        onClick = { scope.launch { repository.setAmbientMode(!session.ambientModeEnabled) } },
-                    )
-                    AmpPillButton(
-                        label = "Preview Screensaver",
-                        icon = Icons.Rounded.Slideshow,
-                        accentColor = accentColor,
-                        onClick = onPreviewScreensaver,
-                    )
+                LazyRow(
+                    modifier = Modifier.focusRestorer { sectionFocusRequesters[4] },
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    item(key = "viz_mode_cycle") {
+                        AmpPillButton(
+                            label = "Visualizer: ${session.visualizerMode.label}",
+                            icon = Icons.Rounded.GraphicEq,
+                            compact = true,
+                            selected = true,
+                            accentColor = accentColor,
+                            modifier = Modifier.focusRequester(sectionFocusRequesters[4]),
+                            onClick = { scope.launch { repository.setVisualizerMode(session.visualizerMode.next()) } },
+                        )
+                    }
+                    item(key = "vu_theme_cycle") {
+                        AmpPillButton(
+                            label = "VU Glass: ${session.vuMeterTheme.label}",
+                            icon = Icons.Rounded.Equalizer,
+                            compact = true,
+                            accentColor = accentColor,
+                            onClick = { scope.launch { repository.setVuMeterTheme(session.vuMeterTheme.next()) } },
+                        )
+                    }
+                    item(key = "cinema_timeout_cycle") {
+                        AmpPillButton(
+                            label = "Cinema Timeout: ${session.cinemaTimeout.label}",
+                            icon = Icons.Rounded.AutoAwesome,
+                            compact = true,
+                            selected = session.cinemaTimeout != com.amptv.plex.data.local.CinemaTimeoutOption.OFF,
+                            accentColor = accentColor,
+                            onClick = { scope.launch { repository.setCinemaTimeout(session.cinemaTimeout.next()) } },
+                        )
+                    }
+                    item(key = "cinema_lyrics_toggle") {
+                        AmpPillButton(
+                            label = "Cinema Lyrics: ${if (session.cinemaLyricsEnabled) "ON" else "OFF"}",
+                            compact = true,
+                            selected = session.cinemaLyricsEnabled,
+                            accentColor = accentColor,
+                            onClick = { scope.launch { repository.setCinemaLyricsEnabled(!session.cinemaLyricsEnabled) } },
+                        )
+                    }
+                    item(key = "preview_screensaver") {
+                        AmpPillButton(
+                            label = "Preview Screensaver",
+                            icon = Icons.Rounded.Slideshow,
+                            compact = true,
+                            accentColor = accentColor,
+                            onClick = onPreviewScreensaver,
+                        )
+                    }
                 }
             }
         }
 
-        // item index 6: Server, Libraries & Account
+        // item index 5: Server, Libraries & Account
         item(key = "settings_server") {
             SettingsCard(
                 title = "Server, Libraries & Account",
                 subtitle = "${session.serverName ?: "Unknown"} • ${session.serverUrl ?: ""} (${if (session.isLocalConnection) "Direct LAN" else "Remote"}) • Library: ${session.musicSectionTitle ?: "—"} • Profile: ${session.activeUserName ?: "Primary"}",
             ) {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                LazyRow(
+                    modifier = Modifier.focusRestorer { sectionFocusRequesters[5] },
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
                     item(key = "switch_lib") {
                         AmpPillButton(
                             label = "Switch Server / Library",
                             icon = Icons.Rounded.LibraryMusic,
                             selected = true,
                             accentColor = accentColor,
+                            modifier = Modifier.focusRequester(sectionFocusRequesters[5]),
                             onClick = onOpenServerLibrarySwitcher,
                         )
                     }
@@ -767,6 +874,7 @@ fun SettingsScreen(
                         compact = true,
                         selected = updateState is UpdateUiState.Idle || updateState is UpdateUiState.UpToDate,
                         accentColor = accentColor,
+                        modifier = Modifier.focusRequester(sectionFocusRequesters[6]),
                         onClick = { app?.githubUpdateManager?.checkForUpdates(manual = true) },
                     )
                     AmpPillButton(
@@ -784,7 +892,10 @@ fun SettingsScreen(
                                 compact = true,
                                 selected = true,
                                 accentColor = accentColor,
-                                onClick = { app?.githubUpdateManager?.downloadAndInstall(st.release) },
+                                onClick = {
+                                    runCatching { sectionFocusRequesters[6].requestFocus() }
+                                    app?.githubUpdateManager?.downloadAndInstall(st.release)
+                                },
                             )
                         }
                         is UpdateUiState.NeedsInstallPermission -> {
@@ -794,6 +905,7 @@ fun SettingsScreen(
                                 selected = true,
                                 accentColor = accentColor,
                                 onClick = {
+                                    runCatching { sectionFocusRequesters[6].requestFocus() }
                                     val opened = app?.githubUpdateManager?.openInstallUnknownAppsSettings() ?: false
                                     if (!opened) {
                                         statusMessage = "Open TV Settings → Apps → Special app access → Install unknown apps → PleksAmp"
@@ -808,7 +920,10 @@ fun SettingsScreen(
                                 compact = true,
                                 selected = true,
                                 accentColor = accentColor,
-                                onClick = { app?.githubUpdateManager?.triggerPendingInstall() },
+                                onClick = {
+                                    runCatching { sectionFocusRequesters[6].requestFocus() }
+                                    app?.githubUpdateManager?.triggerPendingInstall()
+                                },
                             )
                         }
                         else -> Unit
@@ -856,6 +971,7 @@ fun SettingsScreen(
                             label = "Dismiss Log",
                             accentColor = accentColor,
                             onClick = {
+                                runCatching { sectionFocusRequesters[6].requestFocus() }
                                 app?.clearCrashLog()
                                 lastCrash = null
                             },
@@ -868,6 +984,7 @@ fun SettingsScreen(
         item(key = "settings_bottom_pad") {
             Spacer(Modifier.height(72.dp))
         }
+    }
     }
 
     if (showLbDialog && app != null) {
@@ -931,9 +1048,15 @@ private fun ListenBrainzSetupDialog(
     onConnectToken: (String) -> Unit,
 ) {
     var token by remember(currentToken) { mutableStateOf(currentToken) }
+    val saveFocus = remember { FocusRequester() }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        LaunchedEffect(Unit) {
+            withFrameNanos {}
+            delay(30L)
+            runCatching { saveFocus.requestFocus() }
+        }
         Box(
-            modifier = Modifier.fillMaxSize().background(Color(0xC8040508)),
+            modifier = Modifier.fillMaxSize().background(Color(0xC8040508)).focusGroup(),
             contentAlignment = Alignment.Center,
         ) {
             Surface(
@@ -949,23 +1072,32 @@ private fun ListenBrainzSetupDialog(
                         style = MaterialTheme.typography.bodyMedium,
                         color = AmpColors.TextSecondary,
                     )
-                    OutlinedTextField(
+                    AmpTvTextField(
                         value = token,
                         onValueChange = { token = it },
-                        singleLine = true,
-                        placeholder = { Text("ListenBrainz User Token", color = AmpColors.TextMuted) },
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = accentColor,
-                            unfocusedBorderColor = AmpColors.Divider,
-                            focusedTextColor = AmpColors.TextPrimary,
-                            unfocusedTextColor = AmpColors.TextPrimary,
-                        ),
+                        placeholder = "ListenBrainz User Token",
+                        accentColor = accentColor,
+                        imeAction = ImeAction.Done,
+                        onImeSubmit = { runCatching { saveFocus.requestFocus() } },
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        AmpPillButton(label = "Save & Verify", selected = true, accentColor = accentColor, onClick = { onConnectToken(token) })
+                        AmpPillButton(
+                            label = "Save & Verify",
+                            selected = true,
+                            accentColor = accentColor,
+                            modifier = Modifier.focusRequester(saveFocus),
+                            onClick = { onConnectToken(token) },
+                        )
                         if (enabled) {
-                            AmpPillButton(label = "Disconnect", accentColor = AmpColors.ErrorSoft, onClick = onDisconnect)
+                            AmpPillButton(
+                                label = "Disconnect",
+                                accentColor = AmpColors.ErrorSoft,
+                                onClick = {
+                                    runCatching { saveFocus.requestFocus() }
+                                    onDisconnect()
+                                },
+                            )
                         }
                         AmpPillButton(label = "Close", icon = Icons.Rounded.Close, accentColor = accentColor, onClick = onDismiss)
                     }
@@ -990,10 +1122,19 @@ private fun LastFmSetupDialog(
     var apiSecret by remember(initialApiSecret) { mutableStateOf(initialApiSecret) }
     var username by remember(initialUsername) { mutableStateOf(initialUsername) }
     var password by remember { mutableStateOf("") }
+    val secretFocus = remember { FocusRequester() }
+    val userFocus = remember { FocusRequester() }
+    val passFocus = remember { FocusRequester() }
+    val connectFocus = remember { FocusRequester() }
 
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        LaunchedEffect(Unit) {
+            withFrameNanos {}
+            delay(30L)
+            runCatching { connectFocus.requestFocus() }
+        }
         Box(
-            modifier = Modifier.fillMaxSize().background(Color(0xC8040508)),
+            modifier = Modifier.fillMaxSize().background(Color(0xC8040508)).focusGroup(),
             contentAlignment = Alignment.Center,
         ) {
             Surface(
@@ -1009,25 +1150,44 @@ private fun LastFmSetupDialog(
                         style = MaterialTheme.typography.bodyMedium,
                         color = AmpColors.TextSecondary,
                     )
-                    OutlinedTextField(
-                        value = apiKey, onValueChange = { apiKey = it }, singleLine = true,
-                        placeholder = { Text("Last.fm API Key", color = AmpColors.TextMuted) },
+                    AmpTvTextField(
+                        value = apiKey, onValueChange = { apiKey = it },
+                        placeholder = "Last.fm API Key",
+                        label = "API Key",
+                        accentColor = accentColor,
+                        imeAction = ImeAction.Next,
+                        onImeSubmit = { runCatching { secretFocus.requestFocus() } },
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    OutlinedTextField(
-                        value = apiSecret, onValueChange = { apiSecret = it }, singleLine = true,
-                        placeholder = { Text("Last.fm API Secret", color = AmpColors.TextMuted) },
+                    AmpTvTextField(
+                        value = apiSecret, onValueChange = { apiSecret = it },
+                        placeholder = "Last.fm API Secret",
+                        label = "API Secret",
+                        accentColor = accentColor,
+                        imeAction = ImeAction.Next,
+                        outerFocusRequester = secretFocus,
+                        onImeSubmit = { runCatching { userFocus.requestFocus() } },
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    OutlinedTextField(
-                        value = username, onValueChange = { username = it }, singleLine = true,
-                        placeholder = { Text("Username", color = AmpColors.TextMuted) },
+                    AmpTvTextField(
+                        value = username, onValueChange = { username = it },
+                        placeholder = "Username",
+                        label = "Username",
+                        accentColor = accentColor,
+                        imeAction = ImeAction.Next,
+                        outerFocusRequester = userFocus,
+                        onImeSubmit = { runCatching { passFocus.requestFocus() } },
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    OutlinedTextField(
-                        value = password, onValueChange = { password = it }, singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        placeholder = { Text("Password", color = AmpColors.TextMuted) },
+                    AmpTvTextField(
+                        value = password, onValueChange = { password = it },
+                        placeholder = "Password",
+                        label = "Password",
+                        isPassword = true,
+                        accentColor = accentColor,
+                        imeAction = ImeAction.Done,
+                        outerFocusRequester = passFocus,
+                        onImeSubmit = { runCatching { connectFocus.requestFocus() } },
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1035,10 +1195,18 @@ private fun LastFmSetupDialog(
                             label = "Connect",
                             selected = true,
                             accentColor = accentColor,
+                            modifier = Modifier.focusRequester(connectFocus),
                             onClick = { onConnectMobile(apiKey, apiSecret, username, password) },
                         )
                         if (connected) {
-                            AmpPillButton(label = "Disconnect", accentColor = AmpColors.ErrorSoft, onClick = onDisconnect)
+                            AmpPillButton(
+                                label = "Disconnect",
+                                accentColor = AmpColors.ErrorSoft,
+                                onClick = {
+                                    runCatching { connectFocus.requestFocus() }
+                                    onDisconnect()
+                                },
+                            )
                         }
                         AmpPillButton(label = "Close", icon = Icons.Rounded.Close, accentColor = accentColor, onClick = onDismiss)
                     }
@@ -1149,6 +1317,7 @@ private fun EqBandControl(
                             onChangeGain((gainDb - 1f).coerceAtLeast(-12f))
                             true
                         }
+                        Key.DirectionLeft, Key.DirectionRight -> true
                         else -> false
                     }
                 } else false

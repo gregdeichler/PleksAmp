@@ -16,7 +16,10 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import java.net.Inet4Address
 import java.net.NetworkInterface
@@ -87,30 +90,52 @@ class LanServiceManager(
 
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
+    private data class LanSessionSnapshot(
+        val lanServerEnabled: Boolean,
+        val plexCompanionEnabled: Boolean,
+        val partyJukeboxEnabled: Boolean,
+        val partyPin: String,
+        val lanDeviceName: String,
+        val machineIdentifier: String?,
+    )
+
     init {
         scope.launch {
-            repository.sessionFlow.collect { session ->
-                latestSession = session
-                if (session.lanServerEnabled) {
-                    if (httpServer == null) {
-                        startInternal(session)
-                    } else {
-                        publishState(session)
-                    }
-                } else {
-                    if (httpServer != null) {
-                        stopInternal()
-                    }
-                    _uiState.value = LanServerUiState(
-                        running = false,
-                        ipAddress = resolveLanIpv4(),
-                        deviceName = session.lanDeviceName,
-                        companionEnabled = session.plexCompanionEnabled,
+            repository.sessionFlow
+                .map { session ->
+                    session to LanSessionSnapshot(
+                        lanServerEnabled = session.lanServerEnabled,
+                        plexCompanionEnabled = session.plexCompanionEnabled,
                         partyJukeboxEnabled = session.partyJukeboxEnabled,
                         partyPin = session.partyPin,
+                        lanDeviceName = session.lanDeviceName,
+                        machineIdentifier = session.machineIdentifier,
                     )
                 }
-            }
+                .distinctUntilChanged { old, new -> old.second == new.second }
+                .collect { (session, _) ->
+                    latestSession = session
+                    if (session.lanServerEnabled) {
+                        if (httpServer == null) {
+                            startInternal(session)
+                        } else {
+                            publishState(session)
+                        }
+                    } else {
+                        if (httpServer != null) {
+                            stopInternal()
+                        }
+                        val ipv4 = withContext(Dispatchers.IO) { resolveLanIpv4() }
+                        _uiState.value = LanServerUiState(
+                            running = false,
+                            ipAddress = ipv4,
+                            deviceName = session.lanDeviceName,
+                            companionEnabled = session.plexCompanionEnabled,
+                            partyJukeboxEnabled = session.partyJukeboxEnabled,
+                            partyPin = session.partyPin,
+                        )
+                    }
+                }
         }
     }
 

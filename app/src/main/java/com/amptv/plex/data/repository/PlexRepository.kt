@@ -1442,7 +1442,7 @@ class PlexRepository(
         runCatching {
             val entities = database.savedQueueDao().getAll()
             if (entities.isEmpty()) return@withContext null
-            val session = authStore.sessionFlow.first()
+            val cursor = authStore.readPlaybackCursor()
             val tracks = entities.map { e ->
                 val streams = if (!e.audioCodec.isNullOrBlank() || !e.gain.isNullOrBlank()) {
                     listOf(
@@ -1484,9 +1484,9 @@ class PlexRepository(
             }
             SavedSessionData(
                 tracks = tracks,
-                index = session.savedQueueIndex.coerceIn(0, tracks.lastIndex),
-                positionMs = session.savedQueuePositionMs.coerceAtLeast(0L),
-                djMode = session.savedDjMode,
+                index = cursor.queueIndex.coerceIn(0, tracks.lastIndex),
+                positionMs = cursor.positionMs.coerceAtLeast(0L),
+                djMode = cursor.djMode,
             )
         }.getOrNull()
     }
@@ -1565,11 +1565,13 @@ class PlexRepository(
         track: PlexMetadata,
         format: DolbyStreamFormat = DolbyStreamFormat.HLS_TS,
         offsetSeconds: Int = 0,
+        codec: String = "ac3",
+        bitrateKbps: Int = 640,
     ): String? {
         val ratingKey = track.resolvedRatingKey.takeIf { it.isNotBlank() } ?: return null
         val base = cachedServerUrl ?: return null
         val token = cachedServerToken ?: return null
-        return buildDolbyBitstreamUrl(base, token, cachedClientId, ratingKey, format, offsetSeconds)
+        return buildDolbyBitstreamUrl(base, token, cachedClientId, ratingKey, format, offsetSeconds, codec, bitrateKbps)
     }
 
     suspend fun getTrackBookmark(ratingKey: String): TrackBookmarkEntity? = withContext(Dispatchers.IO) {
@@ -1645,7 +1647,10 @@ class PlexRepository(
     suspend fun setMonoDownmix(enabled: Boolean) = authStore.setMonoDownmix(enabled)
     suspend fun setPlaybackSpeed(speed: Float) = authStore.setPlaybackSpeed(speed)
     suspend fun setAmbientMode(enabled: Boolean) = authStore.setAmbientMode(enabled)
+    suspend fun setCinemaTimeout(option: com.amptv.plex.data.local.CinemaTimeoutOption) = authStore.setCinemaTimeout(option)
+    suspend fun setCinemaLyricsEnabled(enabled: Boolean) = authStore.setCinemaLyricsEnabled(enabled)
     suspend fun setVisualizerMode(mode: VisualizerMode) = authStore.setVisualizerMode(mode)
+    suspend fun setVuMeterTheme(theme: com.amptv.plex.data.local.VuMeterTheme) = authStore.setVuMeterTheme(theme)
     suspend fun setPureDirect(enabled: Boolean) = authStore.setPureDirect(enabled)
 
     suspend fun setAudioOutputMode(mode: AudioOutputMode) = authStore.setAudioOutputMode(mode)
@@ -1764,18 +1769,21 @@ class PlexRepository(
             trackRatingKey: String,
             format: DolbyStreamFormat = DolbyStreamFormat.HLS_TS,
             offsetSeconds: Int = 0,
+            codec: String = "ac3",
+            bitrateKbps: Int = 640,
         ): String {
             val base = serverBaseUrl.trimEnd('/')
             val cleanCid = clientId.ifBlank { "pleksamp-tv" }
+            val safeCodec = if (codec.equals("eac3", ignoreCase = true)) "eac3" else "ac3"
             val pathEnc = URLEncoder.encode("/library/metadata/$trackRatingKey", "UTF-8")
             val cidEnc = URLEncoder.encode(cleanCid, "UTF-8")
             val sidEnc = URLEncoder.encode("$cleanCid-$trackRatingKey", "UTF-8")
             val prodEnc = URLEncoder.encode(PlexHeaders.PRODUCT, "UTF-8")
             val platEnc = URLEncoder.encode(PlexHeaders.PLATFORM, "UTF-8")
             val devEnc = URLEncoder.encode(PlexHeaders.DEVICE_NAME, "UTF-8")
-            val profileExtra = "add-transcode-target(type=musicProfile&context=streaming&protocol=${format.protocol}&container=${format.container}&audioCodec=ac3)" +
-                "+add-limitation(scope=musicCodec&scopeName=ac3&type=lowerBound&name=audio.samplingRate&value=48000)" +
-                "+add-limitation(scope=musicCodec&scopeName=ac3&type=upperBound&name=audio.samplingRate&value=48000)"
+            val profileExtra = "add-transcode-target(type=musicProfile&context=streaming&protocol=${format.protocol}&container=${format.container}&audioCodec=$safeCodec)" +
+                "+add-limitation(scope=musicCodec&scopeName=$safeCodec&type=lowerBound&name=audio.samplingRate&value=48000)" +
+                "+add-limitation(scope=musicCodec&scopeName=$safeCodec&type=upperBound&name=audio.samplingRate&value=48000)"
             val profileExtraEnc = URLEncoder.encode(profileExtra, "UTF-8")
             val tokEnc = URLEncoder.encode(serverToken, "UTF-8")
             val seekPart = when {
@@ -1783,7 +1791,7 @@ class PlexRepository(
                 offsetSeconds > 0 -> "&offset=$offsetSeconds"
                 else -> ""
             }
-            return "$base/music/:/transcode/universal/start.${format.extension}?path=$pathEnc&mediaIndex=0&partIndex=0&protocol=${format.protocol}&hasMDE=1&directPlay=0&directStream=0&audioCodec=ac3&musicBitrate=640&audioBitrate=640&audioSampleRate=48000&maxAudioChannels=6$seekPart&session=$sidEnc&X-Plex-Session-Identifier=$sidEnc&X-Plex-Client-Identifier=$cidEnc&X-Plex-Product=$prodEnc&X-Plex-Platform=$platEnc&X-Plex-Device=$devEnc&X-Plex-Client-Profile-Extra=$profileExtraEnc&X-Plex-Token=$tokEnc"
+            return "$base/music/:/transcode/universal/start.${format.extension}?path=$pathEnc&mediaIndex=0&partIndex=0&protocol=${format.protocol}&hasMDE=1&directPlay=0&directStream=0&audioCodec=$safeCodec&musicBitrate=$bitrateKbps&audioBitrate=$bitrateKbps&audioSampleRate=48000&maxAudioChannels=6$seekPart&session=$sidEnc&X-Plex-Session-Identifier=$sidEnc&X-Plex-Client-Identifier=$cidEnc&X-Plex-Product=$prodEnc&X-Plex-Platform=$platEnc&X-Plex-Device=$devEnc&X-Plex-Client-Profile-Extra=$profileExtraEnc&X-Plex-Token=$tokEnc"
         }
     }
 }

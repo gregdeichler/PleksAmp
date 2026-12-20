@@ -18,6 +18,7 @@ import androidx.media3.session.SessionToken
 import com.amptv.plex.data.local.AudioOutputMode
 import com.amptv.plex.data.local.CrossfadeOption
 import com.amptv.plex.data.local.DjMode
+import com.amptv.plex.data.local.EqPreset
 import com.amptv.plex.data.plex.LyricLine
 import com.amptv.plex.data.plex.PlexMetadata
 import com.amptv.plex.data.repository.DolbyStreamFormat
@@ -53,6 +54,9 @@ data class DynamicPalette(
     val secondary: Color = Color(0xFF0A0D14),
     val accent: Color = Color(0xFFF2AD24),
     val glow: Color = Color(0xFF3E2D12),
+    val vibrantMid: Color = Color(0xFF2B3A67),
+    val complement: Color = Color(0xFF4FD1C5),
+    val highlight: Color = Color(0xFFFFE7A8),
 )
 
 data class SignalPathInfo(
@@ -157,6 +161,7 @@ object ExternalScrobblePolicy {
 
 private enum class TrackStage {
     DIRECT_PLAY,
+    DOLBY_EAC3_HLS,
     DOLBY_AC3_HLS,
     DOLBY_AC3_MKV,
     DOLBY_AC3_RAW,
@@ -270,6 +275,7 @@ class PlaybackController(
     @Volatile private var cachedLoudnessEnabled: Boolean = false
     @Volatile private var cachedPureDirect: Boolean = true
     @Volatile private var cachedAudioOutputMode: AudioOutputMode = AudioOutputMode.PCM_DIRECT
+    @Volatile private var cachedEqPreset: EqPreset = EqPreset.FLAT
     @Volatile private var cachedEqLabel: String = "Bypassed (Pure Direct)"
     @Volatile private var cachedPreampDb: Float = 0f
     @Volatile private var cachedBalance: Float = 0f
@@ -310,7 +316,7 @@ class PlaybackController(
                 val loudnessChanged = cachedLoudnessEnabled != session.loudnessLevelingEnabled
                 val directChanged = cachedPureDirect != session.pureDirectEnabled
                 val outputModeChanged = cachedAudioOutputMode != session.audioOutputMode
-                val eqChanged = cachedEqLabel != session.eqPreset.label
+                val eqChanged = cachedEqPreset != session.eqPreset
                 val dspChanged = abs(cachedPreampDb - session.replayGainPreampDb) > 0.01f ||
                     abs(cachedBalance - session.stereoBalance) > 0.01f ||
                     cachedMonoDownmix != session.monoDownmixEnabled ||
@@ -319,6 +325,7 @@ class PlaybackController(
                 cachedLoudnessEnabled = session.loudnessLevelingEnabled
                 cachedPureDirect = session.pureDirectEnabled
                 cachedAudioOutputMode = session.audioOutputMode
+                cachedEqPreset = session.eqPreset
                 cachedPreampDb = session.replayGainPreampDb
                 cachedBalance = session.stereoBalance
                 cachedMonoDownmix = session.monoDownmixEnabled
@@ -755,6 +762,7 @@ class PlaybackController(
     }
 
     private fun nextFallbackStage(current: TrackStage?): TrackStage? = when (current) {
+        TrackStage.DOLBY_EAC3_HLS -> TrackStage.DOLBY_AC3_HLS
         TrackStage.DOLBY_AC3_HLS -> TrackStage.DOLBY_AC3_MKV
         TrackStage.DOLBY_AC3_MKV -> TrackStage.DOLBY_AC3_RAW
         TrackStage.DOLBY_AC3_RAW -> TrackStage.TRANSCODE_FLAC
@@ -772,6 +780,7 @@ class PlaybackController(
         val nextStage = nextFallbackStage(currentStage) ?: return false
         val item = buildMediaItem(activeTrack, cachedLoudnessEnabled, stageOverride = nextStage) ?: return false
         val message = when (nextStage) {
+            TrackStage.DOLBY_AC3_HLS -> "Retrying Dolby Digital AC-3 (HLS)…"
             TrackStage.DOLBY_AC3_MKV -> "Retrying Dolby AC-3 (MKV container)…"
             TrackStage.DOLBY_AC3_RAW -> "Retrying Dolby AC-3 (raw bitstream)…"
             TrackStage.TRANSCODE_FLAC ->
@@ -801,11 +810,16 @@ class PlaybackController(
         val targetStage = when {
             stageOverride != null -> stageOverride
             forceTranscode -> TrackStage.TRANSCODE_FLAC
-            cachedAudioOutputMode == AudioOutputMode.DOLBY_BITSTREAM && !isNativeBitstreamCodec(track) -> TrackStage.DOLBY_AC3_HLS
+            cachedAudioOutputMode == AudioOutputMode.DOLBY_BITSTREAM && !isNativeBitstreamCodec(track) ->
+                if (AudioSpectrumBus.telemetry.value.hdmiEac3Supported) TrackStage.DOLBY_EAC3_HLS else TrackStage.DOLBY_AC3_HLS
             else -> TrackStage.DIRECT_PLAY
         }
         val streamUrl = when (targetStage) {
             TrackStage.TRANSCODE_FLAC -> repository.buildLosslessTranscodeUrl(track, offsetSeconds)
+            TrackStage.DOLBY_EAC3_HLS -> repository.buildDolbyBitstreamUrl(track, DolbyStreamFormat.HLS_TS, offsetSeconds, codec = "eac3", bitrateKbps = 768)
+                ?: repository.buildDolbyBitstreamUrl(track, DolbyStreamFormat.HLS_TS, offsetSeconds)
+                ?: repository.buildStreamUrl(track)
+                ?: repository.buildLosslessTranscodeUrl(track, offsetSeconds)
             TrackStage.DOLBY_AC3_HLS -> repository.buildDolbyBitstreamUrl(track, DolbyStreamFormat.HLS_TS, offsetSeconds)
                 ?: repository.buildStreamUrl(track)
                 ?: repository.buildLosslessTranscodeUrl(track, offsetSeconds)
@@ -1621,6 +1635,7 @@ class PlaybackController(
                         "Hardware Offload"
                     cachedAudioOutputMode == AudioOutputMode.HW_OFFLOAD && telem.audioTrackEncoding != 0 ->
                         "Direct Play → PCM (Offload Unsupported for Codec)"
+                    trackStage == TrackStage.DOLBY_EAC3_HLS -> "Dolby E-AC-3 (HLS) Requested"
                     trackStage == TrackStage.DOLBY_AC3_HLS -> "Dolby AC-3 (HLS) Requested"
                     trackStage == TrackStage.DOLBY_AC3_MKV -> "Dolby AC-3 (MKV) Requested"
                     trackStage == TrackStage.DOLBY_AC3_RAW -> "Dolby AC-3 (Raw) Requested"
@@ -1705,7 +1720,16 @@ class PlaybackController(
                 val loopA = _state.value.abLoopStartMs
                 val loopB = _state.value.abLoopEndMs
                 val abActive = loopA != null && loopB != null && loopB > loopA
-                val cadenceMs = if (abActive) 25L else 60L
+                val needsFastTick = abActive || (
+                    !cachedPureDirect &&
+                        cachedCrossfadeOption != CrossfadeOption.OFF &&
+                        cachedAudioOutputMode == AudioOutputMode.PCM_DIRECT
+                    )
+                val cadenceMs = when {
+                    abActive -> 25L
+                    needsFastTick -> 60L
+                    else -> 250L
+                }
 
                 if (ctrl != null && ctrl.isPlaying) {
                     val nowWall = System.currentTimeMillis()
@@ -1761,7 +1785,11 @@ class PlaybackController(
                         ctrl.volume = 1f
                     }
 
-                    val uiEvery = if (abActive) 8 else 4
+                    val uiEvery = when {
+                        abActive -> 8
+                        needsFastTick -> 4
+                        else -> 1
+                    }
                     if (tickCount % uiEvery == 0) {
                         val effectiveDur = dur.coerceAtLeast(_state.value.durationMs)
                         _progress.value = PlaybackProgress(positionMs = pos, durationMs = effectiveDur)
@@ -1789,11 +1817,11 @@ class PlaybackController(
                             lastTimelineReportMs = nowWall
                             reportTimelineNow("playing")
                         }
-                        if (nowWall - lastCursorSavedMs > 10_000L && curTrack != null) {
+                        if (nowWall - lastCursorSavedMs > 30_000L && curTrack != null) {
                             lastCursorSavedMs = nowWall
                             val idxCopy = curIdx.coerceAtLeast(0)
                             val djCopy = _state.value.djMode
-                            scope.launch {
+                            scope.launch(Dispatchers.IO) {
                                 repository.savePlaybackCursor(idxCopy, pos, djCopy)
                             }
                         }

@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.GraphicEq
@@ -30,6 +32,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
@@ -65,6 +69,14 @@ fun AuthScreen(
     var libraries by remember { mutableStateOf<List<PlexSection>>(emptyList()) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var retryCounter by remember { mutableStateOf(0) }
+    val stepPrimaryFocus = remember { FocusRequester() }
+
+    LaunchedEffect(step, servers.size, libraries.size) {
+        if (step == AuthStep.PICKING_SERVER || step == AuthStep.PICKING_LIBRARY || step == AuthStep.ERROR) {
+            delay(50L)
+            runCatching { stepPrimaryFocus.requestFocus() }
+        }
+    }
 
     fun handleServerSelected(server: ResolvedServer) {
         scope.launch {
@@ -201,12 +213,16 @@ fun AuthScreen(
                         color = AmpColors.TextPrimary,
                     )
                     Spacer(Modifier.height(4.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                        servers.forEach { server ->
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        itemsIndexed(
+                            items = servers,
+                            key = { idx, s -> "srv_${idx}_${s.resource.clientIdentifier}" },
+                        ) { idx, server ->
                             val badge = if (server.bestConnection.local) "LAN" else "Remote"
                             AmpPillButton(
                                 label = "${server.resource.name} ($badge)",
                                 icon = Icons.Rounded.Storage,
+                                modifier = if (idx == 0) Modifier.focusRequester(stepPrimaryFocus) else Modifier,
                                 onClick = { handleServerSelected(server) },
                             )
                         }
@@ -220,11 +236,15 @@ fun AuthScreen(
                         color = AmpColors.TextPrimary,
                     )
                     Spacer(Modifier.height(4.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                        libraries.forEach { lib ->
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        itemsIndexed(
+                            items = libraries,
+                            key = { idx, lib -> "lib_${idx}_${lib.key}" },
+                        ) { idx, lib ->
                             AmpPillButton(
                                 label = lib.title,
                                 icon = Icons.Rounded.LibraryMusic,
+                                modifier = if (idx == 0) Modifier.focusRequester(stepPrimaryFocus) else Modifier,
                                 onClick = {
                                     scope.launch {
                                         repository.selectMusicLibrary(lib)
@@ -245,6 +265,7 @@ fun AuthScreen(
                     AmpPillButton(
                         label = "Try Again",
                         icon = Icons.Rounded.Refresh,
+                        modifier = Modifier.focusRequester(stepPrimaryFocus),
                         onClick = { retryCounter++ },
                     )
                 }

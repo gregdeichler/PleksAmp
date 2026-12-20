@@ -18,14 +18,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -35,11 +32,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import com.amptv.plex.data.local.AmpSession
 import com.amptv.plex.data.plex.PlexHub
@@ -47,6 +47,7 @@ import com.amptv.plex.data.plex.PlexMetadata
 import com.amptv.plex.data.repository.PlexRepository
 import com.amptv.plex.ui.components.AmpMediaCard
 import com.amptv.plex.ui.components.AmpPillButton
+import com.amptv.plex.ui.components.AmpTvTextField
 import com.amptv.plex.ui.theme.AmpColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -70,6 +71,7 @@ object VoiceCommandParser {
     }
 }
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun SearchScreen(
     session: AmpSession,
@@ -147,11 +149,6 @@ fun SearchScreen(
         }
     }
 
-    LaunchedEffect(Unit) {
-        // Focus Voice Search pill instead of OutlinedTextField to avoid popping IME keyboard on entry
-        runCatching { voiceBtnFocus.requestFocus() }
-    }
-
     LaunchedEffect(triggerVoiceOnEntry) {
         if (triggerVoiceOnEntry) {
             onVoiceTriggerConsumed()
@@ -201,33 +198,27 @@ fun SearchScreen(
                     modifier = Modifier.focusRequester(voiceBtnFocus),
                     onClick = ::launchVoiceRecognizer,
                 )
-                OutlinedTextField(
+                AmpTvTextField(
                     value = query,
                     onValueChange = {
                         focusFirstResultAfterVoice = false
                         query = it
                     },
-                    placeholder = { Text("Artists, albums, tracks, playlists…", color = AmpColors.TextMuted) },
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = accentColor,
-                        unfocusedBorderColor = AmpColors.Divider,
-                        focusedTextColor = AmpColors.TextPrimary,
-                        unfocusedTextColor = AmpColors.TextPrimary,
-                        focusedContainerColor = AmpColors.Surface,
-                        unfocusedContainerColor = AmpColors.Surface,
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth(0.58f)
-                        .focusRequester(textFieldFocus),
+                    placeholder = "Artists, albums, tracks, playlists…",
+                    accentColor = accentColor,
+                    imeAction = ImeAction.Search,
+                    outerFocusRequester = textFieldFocus,
+                    modifier = Modifier.fillMaxWidth(0.58f),
                 )
                 if (query.isNotEmpty()) {
                     AmpPillButton(
                         label = "Clear",
                         icon = Icons.Rounded.Clear,
                         accentColor = accentColor,
-                        onClick = { query = "" },
+                        onClick = {
+                            runCatching { voiceBtnFocus.requestFocus() }
+                            query = ""
+                        },
                     )
                 }
             }
@@ -277,6 +268,7 @@ fun SearchScreen(
                             )
                             Spacer(Modifier.height(12.dp))
                             LazyRow(
+                                modifier = Modifier.focusRestorer { if (hubIdx == 0) firstResultFocus else FocusRequester.Default },
                                 contentPadding = PaddingValues(horizontal = 36.dp),
                                 horizontalArrangement = Arrangement.spacedBy(18.dp),
                             ) {

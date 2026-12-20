@@ -1,5 +1,6 @@
 package com.amptv.plex.ui.screens
 
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -59,6 +60,8 @@ fun TagBrowseScreen(
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var retryTick by remember { mutableIntStateOf(0) }
     val backFocus = remember { FocusRequester() }
+    val firstAlbumFocus = remember { FocusRequester() }
+    val retryFocus = remember { FocusRequester() }
 
     LaunchedEffect(sectionId, tagType, tagKey, retryTick) {
         loading = true
@@ -78,7 +81,12 @@ fun TagBrowseScreen(
             errorMsg = err.message ?: "Failed to load albums"
         }
         loading = false
-        runCatching { backFocus.requestFocus() }
+        kotlinx.coroutines.delay(50L)
+        when {
+            items.isNotEmpty() -> runCatching { firstAlbumFocus.requestFocus() }
+            errorMsg != null -> runCatching { retryFocus.requestFocus() }
+            else -> runCatching { backFocus.requestFocus() }
+        }
     }
 
     Column(
@@ -122,7 +130,7 @@ fun TagBrowseScreen(
 
         when {
             loading && items.isEmpty() -> {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Box(Modifier.fillMaxSize().focusable(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(color = accentColor)
                 }
             }
@@ -136,6 +144,7 @@ fun TagBrowseScreen(
                             icon = Icons.Rounded.Refresh,
                             selected = true,
                             accentColor = accentColor,
+                            modifier = Modifier.focusRequester(retryFocus),
                             onClick = { retryTick++ },
                         )
                     }
@@ -160,13 +169,14 @@ fun TagBrowseScreen(
                     itemsIndexed(
                         items = items,
                         key = { idx, album -> "tag_${tagType}_${idx}_${album.resolvedRatingKey}" },
-                    ) { _, album ->
+                    ) { idx, album ->
                         AmpMediaCard(
                             title = album.title,
                             subtitle = listOfNotNull(album.parentTitle, album.year?.toString()).joinToString(" • "),
                             imageUrl = repository.buildThumbUrl(album.bestThumb, 240),
                             badgeText = album.year?.toString(),
                             accentColor = accentColor,
+                            modifier = if (idx == 0) Modifier.focusRequester(firstAlbumFocus) else Modifier,
                             onClick = { onOpenAlbum(album.resolvedRatingKey) },
                             onQuickPlay = { onQuickPlayAlbum(album.resolvedRatingKey) },
                             onContextMenu = { onShowAlbumMenu(album) },

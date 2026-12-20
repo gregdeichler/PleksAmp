@@ -2,6 +2,7 @@ package com.amptv.plex.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,13 +34,16 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -53,6 +57,7 @@ import com.amptv.plex.lan.SyncRole
 import com.amptv.plex.ui.components.AmpPillButton
 import com.amptv.plex.ui.components.QrCodeCanvas
 import com.amptv.plex.ui.theme.AmpColors
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable
@@ -71,19 +76,45 @@ fun ConnectRoomsModal(
     var activeTab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 1)) }
 
     val primaryFocus = remember { FocusRequester() }
-    LaunchedEffect(Unit) {
-        if (session.lanServerEnabled) lanServiceManager.refreshPeers()
-        runCatching { primaryFocus.requestFocus() }
-    }
+    val enableServerFocus = remember { FocusRequester() }
+    val partyModeFocus = remember { FocusRequester() }
+    val refreshPeersFocus = remember { FocusRequester() }
+    var prevServerRunning by remember { mutableStateOf(session.lanServerEnabled && lanState.running) }
+    var peersListFocused by remember { mutableStateOf(false) }
 
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
+        LaunchedEffect(Unit) {
+            if (session.lanServerEnabled) lanServiceManager.refreshPeers()
+            withFrameNanos {}
+            delay(30L)
+            runCatching { primaryFocus.requestFocus() }
+        }
+        val serverRunning = session.lanServerEnabled && lanState.running
+        LaunchedEffect(activeTab, serverRunning) {
+            if (activeTab == 0 && serverRunning != prevServerRunning) {
+                withFrameNanos {}
+                delay(20L)
+                runCatching {
+                    if (serverRunning) partyModeFocus.requestFocus() else enableServerFocus.requestFocus()
+                }
+            }
+            prevServerRunning = serverRunning
+        }
+        LaunchedEffect(peers.size) {
+            if (activeTab == 1 && peers.isEmpty() && peersListFocused) {
+                peersListFocused = false
+                withFrameNanos {}
+                runCatching { refreshPeersFocus.requestFocus() }
+            }
+        }
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color(0xC8040508)),
+                .background(Color(0xC8040508))
+                .focusGroup(),
             contentAlignment = Alignment.Center,
         ) {
             Surface(
@@ -160,6 +191,7 @@ fun ConnectRoomsModal(
                                         icon = Icons.Rounded.QrCode2,
                                         selected = true,
                                         accentColor = accentColor,
+                                        modifier = Modifier.focusRequester(enableServerFocus),
                                         onClick = { scope.launch { repository.setLanServerEnabled(true) } },
                                     )
                                 }
@@ -200,6 +232,7 @@ fun ConnectRoomsModal(
                                             compact = true,
                                             selected = session.partyJukeboxEnabled,
                                             accentColor = accentColor,
+                                            modifier = Modifier.focusRequester(partyModeFocus),
                                             onClick = { scope.launch { repository.setPartyJukeboxEnabled(!session.partyJukeboxEnabled) } },
                                         )
                                         AmpPillButton(
@@ -242,20 +275,18 @@ fun ConnectRoomsModal(
                                     )
                                 }
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    if (syncStatus.role != SyncRole.NONE) {
+                                    // Single unified button so Host <-> Leave never unmounts while focused!
+                                    if (syncStatus.role != SyncRole.NONE || lanState.running) {
+                                        val isInSync = syncStatus.role != SyncRole.NONE
                                         AmpPillButton(
-                                            label = "Leave Sync",
+                                            label = if (isInSync) "Leave Sync" else "Host Sync",
+                                            icon = if (isInSync) Icons.Rounded.Close else Icons.Rounded.Sync,
                                             compact = true,
-                                            accentColor = AmpColors.ErrorSoft,
-                                            onClick = { lanServiceManager.syncEngine.leaveSyncGroup() },
-                                        )
-                                    } else if (lanState.running) {
-                                        AmpPillButton(
-                                            label = "Host Sync",
-                                            icon = Icons.Rounded.Sync,
-                                            compact = true,
-                                            accentColor = accentColor,
-                                            onClick = { lanServiceManager.syncEngine.becomeLeader() },
+                                            accentColor = if (isInSync) AmpColors.ErrorSoft else accentColor,
+                                            onClick = {
+                                                if (isInSync) lanServiceManager.syncEngine.leaveSyncGroup()
+                                                else lanServiceManager.syncEngine.becomeLeader()
+                                            },
                                         )
                                     }
                                     AmpPillButton(
@@ -276,6 +307,7 @@ fun ConnectRoomsModal(
                                         icon = Icons.Rounded.Refresh,
                                         compact = true,
                                         accentColor = accentColor,
+                                        modifier = Modifier.focusRequester(refreshPeersFocus),
                                         onClick = {
                                             if (!session.lanServerEnabled) {
                                                 scope.launch { repository.setLanServerEnabled(true) }
@@ -311,7 +343,8 @@ fun ConnectRoomsModal(
                                 LazyColumn(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .heightIn(max = 220.dp),
+                                        .heightIn(max = 220.dp)
+                                        .onFocusChanged { peersListFocused = it.hasFocus },
                                     verticalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     itemsIndexed(

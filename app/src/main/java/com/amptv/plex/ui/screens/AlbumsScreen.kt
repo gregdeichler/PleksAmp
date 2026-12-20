@@ -36,7 +36,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
@@ -65,6 +69,7 @@ private enum class AlbumSort(
 
 private const val ALBUMS_PAGE_SIZE = 60
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun AlbumsScreen(
     session: AmpSession,
@@ -234,17 +239,24 @@ fun AlbumsScreen(
         )
         Spacer(Modifier.height(10.dp))
 
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        val selectedSortFocus = remember { FocusRequester() }
+        val firstGridItemFocus = remember { FocusRequester() }
+        LazyRow(
+            modifier = Modifier.focusRestorer { selectedSortFocus },
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             itemsIndexed(
                 items = AlbumSort.entries,
                 key = { _, option -> option.name },
             ) { _, option ->
+                val isSel = sort == option
                 AmpPillButton(
                     label = option.label,
                     icon = option.icon,
                     compact = true,
-                    selected = sort == option,
+                    selected = isSel,
                     accentColor = accentColor,
+                    modifier = if (isSel) Modifier.focusRequester(selectedSortFocus) else Modifier,
                     onClick = {
                         if (sort != option) {
                             sort = option
@@ -312,6 +324,7 @@ fun AlbumsScreen(
             else -> {
                 LazyVerticalGrid(
                     state = gridState,
+                    modifier = Modifier.focusRestorer { firstGridItemFocus },
                     columns = GridCells.Adaptive(minSize = 156.dp),
                     contentPadding = PaddingValues(bottom = 24.dp, top = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(18.dp),
@@ -320,14 +333,15 @@ fun AlbumsScreen(
                     itemsIndexed(
                         items = items,
                         key = { idx, album -> "alb_${sort.name}_${selectedCharKey}_${idx}_${album.resolvedRatingKey}_${album.title}" },
-                    ) { _, album ->
+                    ) { idx, album ->
                         AmpMediaCard(
                             title = album.title.ifBlank { "Untitled Album" },
                             subtitle = album.parentTitle ?: album.year?.toString().orEmpty(),
                             imageUrl = repository.buildThumbUrl(album.bestThumb, 260),
-                            cardWidth = 156.dp,
+                            cardWidth = null,
                             accentColor = accentColor,
                             badgeText = album.year?.toString(),
+                            modifier = if (idx == 0) Modifier.focusRequester(firstGridItemFocus) else Modifier,
                             onClick = { onOpenAlbum(album.resolvedRatingKey) },
                             onQuickPlay = { onQuickPlayAlbum(album.resolvedRatingKey) },
                             onContextMenu = { onShowAlbumMenu(album) },
