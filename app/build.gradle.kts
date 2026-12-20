@@ -14,8 +14,8 @@ android {
         applicationId = "com.amptv.plex"
         minSdk = 26
         targetSdk = 35
-        versionCode = 17
-        versionName = "4.0.1"
+        versionCode = 18
+        versionName = "4.0.2"
 
         ksp {
             arg("room.schemaLocation", "$projectDir/schemas")

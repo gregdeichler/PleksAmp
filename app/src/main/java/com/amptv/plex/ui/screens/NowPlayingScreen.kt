@@ -401,7 +401,7 @@ fun NowPlayingScreen(
         val leftStageWidth = if (drawerOpen) 168.dp else 300.dp
         val artSize = when {
             drawerOpen -> 140.dp
-            visualizerMode == VisualizerMode.VINYL -> 182.dp
+            visualizerMode == VisualizerMode.VINYL -> 204.dp
             visualizerMode == VisualizerMode.HALO -> 136.dp
             visualizerMode == VisualizerMode.OFF -> 208.dp
             else -> 186.dp
