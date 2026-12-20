@@ -77,7 +77,6 @@ import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -233,13 +232,13 @@ fun AmpNavRail(
                         else tabRequesters[effectiveSelectedTab] ?: FocusRequester.Default
                     }
                     exit = { dir ->
-                        if (dir == FocusDirection.Right) {
-                            contentEntryFocusRequester ?: run {
+                        when (dir) {
+                            FocusDirection.Left -> FocusRequester.Cancel
+                            FocusDirection.Right -> contentEntryFocusRequester ?: run {
                                 onExitRight()
                                 FocusRequester.Cancel
                             }
-                        } else {
-                            FocusRequester.Default
+                            else -> FocusRequester.Default
                         }
                     }
                 }
@@ -323,6 +322,7 @@ fun AmpNavRail(
                         modifier = Modifier
                             .align(Alignment.Center)
                             .focusRequester(tabRequester)
+                            .focusProperties { left = FocusRequester.Cancel }
                             .size(width = 58.dp, height = 44.dp)
                             .graphicsLayer {
                                 scaleX = scale
@@ -927,7 +927,7 @@ fun AmpAlphabetRibbon(
 ) {
     if (letters.size <= 1) return
     LazyRow(
-        modifier = Modifier.focusRestorer().focusGroup(),
+        modifier = Modifier.focusGroup(),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         contentPadding = PaddingValues(vertical = 2.dp),
     ) {

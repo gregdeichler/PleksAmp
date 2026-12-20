@@ -53,7 +53,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -233,7 +232,6 @@ fun AlbumDetailScreen(
                     .width(276.dp)
                     .verticalScroll(rememberScrollState())
                     .focusRequester(gatefoldGroupRequester)
-                    .focusRestorer { playButtonFocus }
                     .focusGroup(),
             ) {
                 AmpPillButton(
@@ -391,7 +389,6 @@ fun AlbumDetailScreen(
                 modifier = Modifier
                     .weight(1f)
                     .focusRequester(tracklistGroupRequester)
-                    .focusRestorer()
                     .focusGroup(),
                 contentPadding = PaddingValues(bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(7.dp),
@@ -433,7 +430,7 @@ fun AlbumDetailScreen(
                         )
                         Spacer(Modifier.height(10.dp))
                         LazyRow(
-                            modifier = Modifier.focusRestorer().focusGroup(),
+                            modifier = Modifier.focusGroup(),
                             horizontalArrangement = Arrangement.spacedBy(16.dp),
                         ) {
                             itemsIndexed(
@@ -466,7 +463,7 @@ fun AlbumDetailScreen(
                         )
                         Spacer(Modifier.height(10.dp))
                         LazyRow(
-                            modifier = Modifier.focusRestorer().focusGroup(),
+                            modifier = Modifier.focusGroup(),
                             horizontalArrangement = Arrangement.spacedBy(16.dp),
                         ) {
                             itemsIndexed(

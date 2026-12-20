@@ -52,7 +52,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
@@ -687,7 +686,6 @@ private fun AmpTvRoot(
                                 } else Modifier
                             )
                             .focusRequester(baseTabGroupRequester)
-                            .focusRestorer()
                             .focusGroup(),
                     ) {
                     key(activeSession.machineIdentifier, activeSession.musicSectionId, libraryContextVersion) {
@@ -839,7 +837,6 @@ private fun AmpTvRoot(
                                         } else Modifier
                                     )
                                     .focusRequester(layerRequester)
-                                    .focusRestorer()
                                     .focusGroup(),
                             ) {
                                 val route = stackRoute

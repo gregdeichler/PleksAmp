@@ -47,7 +47,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -99,7 +98,6 @@ fun MiniPlayerBar(
                 )
             )
             .focusRequester(miniBarGroupRequester)
-            .focusRestorer { cardFocus }
             .focusGroup(),
     ) {
         // Smoked-glass specular top rim

@@ -54,7 +54,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -417,7 +416,7 @@ fun HomeScreen(
                                     )
                                     Spacer(Modifier.height(16.dp))
                                     Row(
-                                        modifier = Modifier.focusRestorer { spotlightPlayFocus }.focusGroup(),
+                                        modifier = Modifier.focusGroup(),
                                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     ) {
                                         AmpPillButton(
@@ -469,7 +468,7 @@ fun HomeScreen(
                     )
                     Spacer(Modifier.height(14.dp))
                     LazyRow(
-                        modifier = Modifier.focusRestorer().focusGroup(),
+                        modifier = Modifier.focusGroup(),
                         contentPadding = PaddingValues(horizontal = 36.dp),
                         horizontalArrangement = Arrangement.spacedBy(20.dp),
                     ) {

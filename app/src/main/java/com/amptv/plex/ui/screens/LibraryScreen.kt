@@ -47,7 +47,6 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -159,7 +158,7 @@ fun LibraryScreen(
         )
         Spacer(Modifier.height(12.dp))
         LazyRow(
-            modifier = Modifier.focusRestorer().focusGroup(),
+            modifier = Modifier.focusGroup(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             itemsIndexed(
@@ -237,7 +236,7 @@ fun LibraryScreen(
                 val tagType = if (filter == LibraryFilter.GENRES) "genre" else "label"
                 LazyVerticalGrid(
                     state = gridState,
-                    modifier = Modifier.focusRestorer().focusGroup(),
+                    modifier = Modifier.focusGroup(),
                     columns = GridCells.Adaptive(minSize = 186.dp),
                     contentPadding = PaddingValues(bottom = 96.dp, top = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -290,7 +289,7 @@ fun LibraryScreen(
             else -> {
                 LazyVerticalGrid(
                     state = gridState,
-                    modifier = Modifier.focusRestorer().focusGroup(),
+                    modifier = Modifier.focusGroup(),
                     columns = GridCells.Adaptive(minSize = 168.dp),
                     contentPadding = PaddingValues(bottom = 96.dp, top = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(20.dp),

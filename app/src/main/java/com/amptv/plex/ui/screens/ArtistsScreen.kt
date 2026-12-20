@@ -38,7 +38,6 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
@@ -229,7 +228,7 @@ fun ArtistsScreen(
         Spacer(Modifier.height(10.dp))
 
         LazyRow(
-            modifier = Modifier.focusRestorer().focusGroup(),
+            modifier = Modifier.focusGroup(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             itemsIndexed(
@@ -310,7 +309,7 @@ fun ArtistsScreen(
             else -> {
                 LazyVerticalGrid(
                     state = gridState,
-                    modifier = Modifier.focusRestorer().focusGroup(),
+                    modifier = Modifier.focusGroup(),
                     columns = GridCells.Adaptive(minSize = 154.dp),
                     contentPadding = PaddingValues(bottom = 24.dp, top = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(18.dp),
