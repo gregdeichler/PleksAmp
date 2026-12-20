@@ -5,6 +5,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -457,7 +458,7 @@ fun ArtistDetailScreen(
                         }
                         Spacer(Modifier.height(10.dp))
                         LazyRow(
-                            modifier = Modifier.focusRestorer(),
+                            modifier = Modifier.focusRestorer().focusGroup(),
                             contentPadding = PaddingValues(horizontal = 28.dp),
                             horizontalArrangement = Arrangement.spacedBy(16.dp),
                         ) {
@@ -540,7 +541,7 @@ fun ArtistDetailScreen(
                         )
                         // Left-aligned sort bar so vertical D-pad hits it effortlessly from Popular Tracks or Album #1
                         Row(
-                            modifier = Modifier.focusRestorer { selectedSortFocus },
+                            modifier = Modifier.focusRestorer { selectedSortFocus }.focusGroup(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             DiscographySort.entries.forEach { option ->
@@ -566,6 +567,7 @@ fun ArtistDetailScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .focusRestorer()
+                            .focusGroup()
                             .padding(horizontal = 28.dp),
                         horizontalArrangement = Arrangement.spacedBy(18.dp),
                     ) {
@@ -600,7 +602,7 @@ fun ArtistDetailScreen(
                         )
                         Spacer(Modifier.height(12.dp))
                         LazyRow(
-                            modifier = Modifier.focusRestorer(),
+                            modifier = Modifier.focusRestorer().focusGroup(),
                             contentPadding = PaddingValues(horizontal = 28.dp),
                             horizontalArrangement = Arrangement.spacedBy(18.dp),
                         ) {

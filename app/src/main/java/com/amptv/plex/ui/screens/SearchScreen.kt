@@ -5,6 +5,7 @@ import android.content.Intent
 import android.speech.RecognizerIntent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -268,7 +269,7 @@ fun SearchScreen(
                             )
                             Spacer(Modifier.height(12.dp))
                             LazyRow(
-                                modifier = Modifier.focusRestorer { if (hubIdx == 0) firstResultFocus else FocusRequester.Default },
+                                modifier = Modifier.focusRestorer().focusGroup(),
                                 contentPadding = PaddingValues(horizontal = 36.dp),
                                 horizontalArrangement = Arrangement.spacedBy(18.dp),
                             ) {

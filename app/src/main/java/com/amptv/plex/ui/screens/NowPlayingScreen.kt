@@ -96,7 +96,6 @@ import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -418,10 +417,15 @@ fun NowPlayingScreen(
                     alpha = fadeT
                     translationY = cinemaProgress * 22.dp.toPx()
                 }
-                .focusProperties {
-                    canFocus = consoleInteractive
-                    enter = { if (!consoleInteractive) FocusRequester.Cancel else FocusRequester.Default }
-                }
+                .then(
+                    if (!consoleInteractive) {
+                        Modifier.focusProperties {
+                            canFocus = false
+                            enter = { FocusRequester.Cancel }
+                        }
+                    } else Modifier
+                )
+                .focusGroup()
                 .padding(horizontal = if (drawerOpen) 18.dp else 24.dp, vertical = 14.dp),
             horizontalArrangement = Arrangement.spacedBy(if (drawerOpen) 14.dp else 22.dp),
             verticalAlignment = Alignment.CenterVertically,

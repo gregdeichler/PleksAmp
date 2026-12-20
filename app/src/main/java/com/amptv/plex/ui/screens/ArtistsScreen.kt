@@ -1,5 +1,6 @@
 package com.amptv.plex.ui.screens
 
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -227,10 +228,8 @@ fun ArtistsScreen(
         )
         Spacer(Modifier.height(10.dp))
 
-        val selectedSortFocus = remember { FocusRequester() }
-        val firstGridItemFocus = remember { FocusRequester() }
         LazyRow(
-            modifier = Modifier.focusRestorer { selectedSortFocus },
+            modifier = Modifier.focusRestorer().focusGroup(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             itemsIndexed(
@@ -244,7 +243,6 @@ fun ArtistsScreen(
                     compact = true,
                     selected = isSel,
                     accentColor = accentColor,
-                    modifier = if (isSel) Modifier.focusRequester(selectedSortFocus) else Modifier,
                     onClick = {
                         if (sort != option) {
                             sort = option
@@ -312,7 +310,7 @@ fun ArtistsScreen(
             else -> {
                 LazyVerticalGrid(
                     state = gridState,
-                    modifier = Modifier.focusRestorer { firstGridItemFocus },
+                    modifier = Modifier.focusRestorer().focusGroup(),
                     columns = GridCells.Adaptive(minSize = 154.dp),
                     contentPadding = PaddingValues(bottom = 24.dp, top = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(18.dp),
@@ -321,7 +319,7 @@ fun ArtistsScreen(
                     itemsIndexed(
                         items = items,
                         key = { idx, artist -> "art_${sort.name}_${selectedCharKey}_${idx}_${artist.resolvedRatingKey}_${artist.title}" },
-                    ) { idx, artist ->
+                    ) { _, artist ->
                         val sub = artist.genreSummary.ifBlank {
                             artist.childCount?.let { "$it albums" } ?: "Artist"
                         }
@@ -332,7 +330,6 @@ fun ArtistsScreen(
                             cardWidth = null,
                             circularImage = true,
                             accentColor = accentColor,
-                            modifier = if (idx == 0) Modifier.focusRequester(firstGridItemFocus) else Modifier,
                             onClick = { onOpenArtist(artist.resolvedRatingKey) },
                             onQuickPlay = { onQuickPlayArtist(artist.resolvedRatingKey) },
                             onContextMenu = { onShowArtistMenu(artist) },

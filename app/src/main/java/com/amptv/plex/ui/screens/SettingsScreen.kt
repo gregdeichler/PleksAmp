@@ -188,7 +188,7 @@ fun SettingsScreen(
                 }
             }
             LazyRow(
-                modifier = Modifier.focusRestorer(),
+                modifier = Modifier.focusRestorer().focusGroup(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 itemsIndexed(jumpTargets, key = { _, p -> "jmp_${p.first}" }) { _, (label, targetIdx) ->
@@ -273,7 +273,7 @@ fun SettingsScreen(
             SettingsCard(title = "Audio Engine & Tuning", subtitle = directSubtitle) {
                 val outputWarn = telemetry.outputModeWarning
                 LazyRow(
-                    modifier = Modifier.focusRestorer { sectionFocusRequesters[0] },
+                    modifier = Modifier.focusRestorer().focusGroup(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     item(key = "audio_output_mode_cycle") {
@@ -346,7 +346,7 @@ fun SettingsScreen(
                     }
                 }
                 LazyRow(
-                    modifier = Modifier.focusRestorer(),
+                    modifier = Modifier.focusRestorer().focusGroup(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     item(key = "preamp_minus") {
@@ -463,7 +463,7 @@ fun SettingsScreen(
             }
             SettingsCard(title = "10-Band Parametric EQ & Acoustic DSP", subtitle = eqSubtitle) {
                 LazyRow(
-                    modifier = Modifier.focusRestorer { sectionFocusRequesters[1] },
+                    modifier = Modifier.focusRestorer().focusGroup(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     itemsIndexed(EqPreset.entries, key = { _, p -> p.name }) { idx, preset ->
@@ -566,7 +566,7 @@ fun SettingsScreen(
             }
             SettingsCard(title = "Connect, Phone Web Remote & Multi-Box Sync", subtitle = lanSub) {
                 LazyRow(
-                    modifier = Modifier.focusRestorer { sectionFocusRequesters[2] },
+                    modifier = Modifier.focusRestorer().focusGroup(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     item(key = "lan_toggle") {
@@ -657,7 +657,7 @@ fun SettingsScreen(
                     (scrobbleStatus?.let { " • $it" }.orEmpty()),
             ) {
                 LazyRow(
-                    modifier = Modifier.focusRestorer { sectionFocusRequesters[3] },
+                    modifier = Modifier.focusRestorer().focusGroup(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     item(key = "lb_btn") {
@@ -718,7 +718,7 @@ fun SettingsScreen(
                 subtitle = "7-mode Studio Visualizers, VU glass theme, Cinema timeout & Android TV Daydream",
             ) {
                 LazyRow(
-                    modifier = Modifier.focusRestorer { sectionFocusRequesters[4] },
+                    modifier = Modifier.focusRestorer().focusGroup(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     item(key = "viz_mode_cycle") {
@@ -780,7 +780,7 @@ fun SettingsScreen(
                 subtitle = "${session.serverName ?: "Unknown"} • ${session.serverUrl ?: ""} (${if (session.isLocalConnection) "Direct LAN" else "Remote"}) • Library: ${session.musicSectionTitle ?: "—"} • Profile: ${session.activeUserName ?: "Primary"}",
             ) {
                 LazyRow(
-                    modifier = Modifier.focusRestorer { sectionFocusRequesters[5] },
+                    modifier = Modifier.focusRestorer().focusGroup(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     item(key = "switch_lib") {

@@ -191,6 +191,7 @@ fun AmpNavRail(
     accentColor: Color = AmpColors.Amber,
     navFocusRequester: FocusRequester = remember { FocusRequester() },
     contentEntryFocusRequester: FocusRequester? = null,
+    canAcceptFocus: Boolean = true,
     onExitRight: () -> Boolean = { false },
     onSelectTab: (NavTab) -> Unit,
     modifier: Modifier = Modifier,
@@ -226,7 +227,11 @@ fun AmpNavRail(
                 .verticalScroll(rememberScrollState())
                 .focusRequester(navFocusRequester)
                 .focusProperties {
-                    enter = { tabRequesters[effectiveSelectedTab] ?: FocusRequester.Default }
+                    canFocus = false
+                    enter = {
+                        if (!canAcceptFocus) FocusRequester.Cancel
+                        else tabRequesters[effectiveSelectedTab] ?: FocusRequester.Default
+                    }
                     exit = { dir ->
                         if (dir == FocusDirection.Right) {
                             contentEntryFocusRequester ?: run {
@@ -921,9 +926,8 @@ fun AmpAlphabetRibbon(
     onSelectLetter: (label: String, charKey: String) -> Unit,
 ) {
     if (letters.size <= 1) return
-    val selectedFocus = remember { FocusRequester() }
     LazyRow(
-        modifier = Modifier.focusRestorer { selectedFocus },
+        modifier = Modifier.focusRestorer().focusGroup(),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         contentPadding = PaddingValues(vertical = 2.dp),
     ) {
@@ -934,7 +938,6 @@ fun AmpAlphabetRibbon(
                 compact = true,
                 selected = sel,
                 accentColor = accentColor,
-                modifier = if (sel) Modifier.focusRequester(selectedFocus) else Modifier,
                 onClick = onSelectAll,
             )
         }
@@ -948,7 +951,6 @@ fun AmpAlphabetRibbon(
                 compact = true,
                 selected = sel,
                 accentColor = accentColor,
-                modifier = if (sel) Modifier.focusRequester(selectedFocus) else Modifier,
                 onClick = {
                     if (sel) onSelectAll() else onSelectLetter(label, charKey)
                 },

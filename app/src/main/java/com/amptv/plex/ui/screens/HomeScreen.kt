@@ -6,6 +6,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -168,8 +169,6 @@ fun HomeScreen(
     val accent by animateColorAsState(spotlightPalette.accent, tween(700), label = "homeAccent")
     val glowPrimary by animateColorAsState(spotlightPalette.primary, tween(700), label = "homeGlow")
     val retryFocus = remember { FocusRequester() }
-    val headerFocus = remember { FocusRequester() }
-    val resumeFocus = remember { FocusRequester() }
     val spotlightPlayFocus = remember { FocusRequester() }
     val hasResume = savedSession != null && !hasActivePlayback
 
@@ -244,12 +243,6 @@ fun HomeScreen(
                             icon = Icons.Rounded.LibraryMusic,
                             compact = true,
                             accentColor = accent,
-                            modifier = Modifier
-                                .focusRequester(headerFocus)
-                                .focusProperties {
-                                    if (hasResume) down = resumeFocus
-                                    else if (spotlightAlbum != null) down = spotlightPlayFocus
-                                },
                             onClick = onSwitchLibraryServer,
                         )
                     }
@@ -274,11 +267,6 @@ fun HomeScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 36.dp)
-                            .focusRequester(resumeFocus)
-                            .focusProperties {
-                                up = headerFocus
-                                if (spotlightAlbum != null) down = spotlightPlayFocus
-                            }
                             .ampFocusHalo(focused = resumeFocused, accentColor = accent, cornerRadius = 18.dp)
                             .onFocusChanged { resumeFocused = it.isFocused }
                             .clickable(onClick = onResumeSession),
@@ -429,7 +417,7 @@ fun HomeScreen(
                                     )
                                     Spacer(Modifier.height(16.dp))
                                     Row(
-                                        modifier = Modifier.focusRestorer { spotlightPlayFocus },
+                                        modifier = Modifier.focusRestorer { spotlightPlayFocus }.focusGroup(),
                                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     ) {
                                         AmpPillButton(
@@ -437,11 +425,7 @@ fun HomeScreen(
                                             icon = Icons.Rounded.PlayArrow,
                                             selected = true,
                                             accentColor = accent,
-                                            modifier = Modifier
-                                                .focusRequester(spotlightPlayFocus)
-                                                .focusProperties {
-                                                    up = if (hasResume) resumeFocus else headerFocus
-                                                },
+                                            modifier = Modifier.focusRequester(spotlightPlayFocus),
                                             onClick = { onPlayAlbum(spotlightAlbum.resolvedRatingKey, false) },
                                         )
                                         AmpPillButton(
@@ -484,16 +468,15 @@ fun HomeScreen(
                         modifier = Modifier.padding(horizontal = 36.dp),
                     )
                     Spacer(Modifier.height(14.dp))
-                    val firstCardFocus = remember { FocusRequester() }
                     LazyRow(
-                        modifier = Modifier.focusRestorer { firstCardFocus },
+                        modifier = Modifier.focusRestorer().focusGroup(),
                         contentPadding = PaddingValues(horizontal = 36.dp),
                         horizontalArrangement = Arrangement.spacedBy(20.dp),
                     ) {
                         itemsIndexed(
                             items = hub.items,
                             key = { itemIdx, item -> "h${hubIdx}_i${itemIdx}_${item.resolvedRatingKey}_${item.title}" },
-                        ) { itemIdx, item ->
+                        ) { _, item ->
                             val supportsMenu = item.type in setOf("album", "artist", "track") || item.isPlayableTrack
                             AmpMediaCard(
                                 title = item.title,
@@ -502,7 +485,6 @@ fun HomeScreen(
                                 circularImage = item.type == "artist",
                                 accentColor = accent,
                                 badgeText = if (item.type == "album") item.year?.toString() else null,
-                                modifier = if (itemIdx == 0) Modifier.focusRequester(firstCardFocus) else Modifier,
                                 onClick = { onOpenItem(item) },
                                 onQuickPlay = if (supportsMenu) ({ onQuickPlayItem(item) }) else null,
                                 onContextMenu = if (supportsMenu) ({ onShowItemMenu(item) }) else null,

@@ -2,6 +2,7 @@ package com.amptv.plex.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -157,10 +158,8 @@ fun LibraryScreen(
             color = AmpColors.TextPrimary,
         )
         Spacer(Modifier.height(12.dp))
-        val selectedFilterFocus = remember { FocusRequester() }
-        val firstGridItemFocus = remember { FocusRequester() }
         LazyRow(
-            modifier = Modifier.focusRestorer { selectedFilterFocus },
+            modifier = Modifier.focusRestorer().focusGroup(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             itemsIndexed(
@@ -174,7 +173,6 @@ fun LibraryScreen(
                     compact = true,
                     selected = isSel,
                     accentColor = accentColor,
-                    modifier = if (isSel) Modifier.focusRequester(selectedFilterFocus) else Modifier,
                     onClick = {
                         if (filter != option) {
                             filter = option
@@ -239,7 +237,7 @@ fun LibraryScreen(
                 val tagType = if (filter == LibraryFilter.GENRES) "genre" else "label"
                 LazyVerticalGrid(
                     state = gridState,
-                    modifier = Modifier.focusRestorer { firstGridItemFocus },
+                    modifier = Modifier.focusRestorer().focusGroup(),
                     columns = GridCells.Adaptive(minSize = 186.dp),
                     contentPadding = PaddingValues(bottom = 96.dp, top = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -292,7 +290,7 @@ fun LibraryScreen(
             else -> {
                 LazyVerticalGrid(
                     state = gridState,
-                    modifier = Modifier.focusRestorer { firstGridItemFocus },
+                    modifier = Modifier.focusRestorer().focusGroup(),
                     columns = GridCells.Adaptive(minSize = 168.dp),
                     contentPadding = PaddingValues(bottom = 96.dp, top = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(20.dp),
@@ -301,7 +299,7 @@ fun LibraryScreen(
                     itemsIndexed(
                         items = items,
                         key = { idx, item -> "${filter.name}_${idx}_${item.resolvedRatingKey}_${item.key}_${item.title}" },
-                    ) { idx, item ->
+                    ) { _, item ->
                         val sub = when {
                             item.type == "playlist" -> item.leafCount?.let { "$it tracks" } ?: "Playlist"
                             item.type == "collection" -> item.childCount?.let { "$it items" } ?: "Collection"
@@ -315,7 +313,6 @@ fun LibraryScreen(
                             cardWidth = null,
                             circularImage = item.type == "artist",
                             accentColor = accentColor,
-                            modifier = if (idx == 0) Modifier.focusRequester(firstGridItemFocus) else Modifier,
                             onClick = { onOpenItem(item) },
                             onQuickPlay = { onQuickPlayContainer(item) },
                         )

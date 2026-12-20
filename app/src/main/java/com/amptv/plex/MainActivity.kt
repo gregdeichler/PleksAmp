@@ -381,7 +381,7 @@ private fun AmpTvRoot(
     LaunchedEffect(selectedTab, pendingTabFocusTick) {
         if (pendingTabFocusTick > 0) {
             withFrameNanos {}
-            if (selectedTab == NavTab.NOW_PLAYING) {
+            if (selectedTab == NavTab.NOW_PLAYING && playbackState.currentTrack != null) {
                 runCatching { nowPlayingPrimaryFocus.requestFocus() }
             } else {
                 val restored = runCatching { baseTabGroupRequester.restoreFocusedChild() }.getOrDefault(false)
@@ -403,6 +403,8 @@ private fun AmpTvRoot(
     // Refocus cleanly when server/library context changes (key remount)
     LaunchedEffect(activeSession.machineIdentifier, activeSession.musicSectionId, libraryContextVersion) {
         withFrameNanos {}
+        // Always focus nav rail first so focus is immediately visible even while Home loads
+        runCatching { navRailFocusRequester.requestFocus() }
         runCatching { baseTabGroupRequester.requestFocus() }
     }
 
@@ -646,15 +648,19 @@ private fun AmpTvRoot(
             .fillMaxSize()
             .background(AmpColors.Obsidian),
     ) {
-        val underlyingCanFocus = !showScreensaverPreview
         // Full-bleed viewport Box: NowPlaying draws edge-to-edge 960x540dp beneath sliding AmpNavRail!
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .focusProperties {
-                    canFocus = underlyingCanFocus
-                    enter = { if (!underlyingCanFocus) FocusRequester.Cancel else FocusRequester.Default }
-                },
+                .then(
+                    if (showScreensaverPreview) {
+                        Modifier.focusProperties {
+                            canFocus = false
+                            enter = { FocusRequester.Cancel }
+                        }
+                    } else Modifier
+                )
+                .focusGroup(),
         ) {
             // Content Column (padded by 80dp except when full-bleed NowPlaying handles its own inset)
             Column(
@@ -672,10 +678,15 @@ private fun AmpTvRoot(
                         modifier = Modifier
                             .fillMaxSize()
                             .graphicsLayer { alpha = if (route != null) 0f else 1f }
+                            .then(
+                                if (route != null) {
+                                    Modifier.focusProperties {
+                                        canFocus = false
+                                        enter = { FocusRequester.Cancel }
+                                    }
+                                } else Modifier
+                            )
                             .focusRequester(baseTabGroupRequester)
-                            .focusProperties {
-                                enter = { if (route != null) FocusRequester.Cancel else FocusRequester.Default }
-                            }
                             .focusRestorer()
                             .focusGroup(),
                     ) {
@@ -819,10 +830,15 @@ private fun AmpTvRoot(
                                     .fillMaxSize()
                                     .background(AmpColors.Obsidian)
                                     .graphicsLayer { alpha = if (isTop) 1f else 0f }
+                                    .then(
+                                        if (!isTop) {
+                                            Modifier.focusProperties {
+                                                canFocus = false
+                                                enter = { FocusRequester.Cancel }
+                                            }
+                                        } else Modifier
+                                    )
                                     .focusRequester(layerRequester)
-                                    .focusProperties {
-                                        enter = { if (!isTop) FocusRequester.Cancel else FocusRequester.Default }
-                                    }
                                     .focusRestorer()
                                     .focusGroup(),
                             ) {
@@ -1028,7 +1044,8 @@ private fun AmpTvRoot(
                 showUpdateDot = updateReadyRelease != null,
                 accentColor = activeAccent,
                 navFocusRequester = navRailFocusRequester,
-                contentEntryFocusRequester = if (isFullBleedNowPlaying) nowPlayingPrimaryFocus else activeContentGroupRequester,
+                contentEntryFocusRequester = if (isFullBleedNowPlaying && playbackState.currentTrack != null) nowPlayingPrimaryFocus else activeContentGroupRequester,
+                canAcceptFocus = !effectiveCinemaMode,
                 onSelectTab = { tab ->
                     backStack.clear()
                     pendingQuickAction = null
@@ -1041,10 +1058,6 @@ private fun AmpTvRoot(
                     .graphicsLayer {
                         translationX = -80.dp.toPx() * cinemaNavProgress
                         alpha = 1f - cinemaNavProgress
-                    }
-                    .focusProperties {
-                        canFocus = !effectiveCinemaMode
-                        enter = { if (effectiveCinemaMode) FocusRequester.Cancel else FocusRequester.Default }
                     },
             )
         }

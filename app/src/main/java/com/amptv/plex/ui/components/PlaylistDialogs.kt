@@ -61,7 +61,6 @@ fun SavePlaylistDialog(
 ) {
     var title by remember(defaultTitle) { mutableStateOf(defaultTitle) }
     val saveFocus = remember { FocusRequester() }
-    val selectedPresetFocus = remember { FocusRequester() }
 
     val quickNames = remember(defaultTitle) {
         listOf(defaultTitle, "PleksAmp Mix", "Late Night Hi-Fi", "Weekend Rotation").distinct()
@@ -103,17 +102,16 @@ fun SavePlaylistDialog(
                     )
 
                     LazyRow(
-                        modifier = Modifier.focusRestorer { selectedPresetFocus },
+                        modifier = Modifier.focusRestorer().focusGroup(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        itemsIndexed(quickNames) { idx, preset ->
+                        itemsIndexed(quickNames) { _, preset ->
                             val isSel = title == preset
                             AmpPillButton(
                                 label = preset,
                                 compact = true,
                                 selected = isSel,
                                 accentColor = accentColor,
-                                modifier = if (isSel || idx == 0) Modifier.focusRequester(selectedPresetFocus) else Modifier,
                                 onClick = { title = preset },
                             )
                         }

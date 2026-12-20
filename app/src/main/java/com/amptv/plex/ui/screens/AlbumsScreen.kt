@@ -1,5 +1,6 @@
 package com.amptv.plex.ui.screens
 
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -239,10 +240,8 @@ fun AlbumsScreen(
         )
         Spacer(Modifier.height(10.dp))
 
-        val selectedSortFocus = remember { FocusRequester() }
-        val firstGridItemFocus = remember { FocusRequester() }
         LazyRow(
-            modifier = Modifier.focusRestorer { selectedSortFocus },
+            modifier = Modifier.focusRestorer().focusGroup(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             itemsIndexed(
@@ -256,7 +255,6 @@ fun AlbumsScreen(
                     compact = true,
                     selected = isSel,
                     accentColor = accentColor,
-                    modifier = if (isSel) Modifier.focusRequester(selectedSortFocus) else Modifier,
                     onClick = {
                         if (sort != option) {
                             sort = option
@@ -324,7 +322,7 @@ fun AlbumsScreen(
             else -> {
                 LazyVerticalGrid(
                     state = gridState,
-                    modifier = Modifier.focusRestorer { firstGridItemFocus },
+                    modifier = Modifier.focusRestorer().focusGroup(),
                     columns = GridCells.Adaptive(minSize = 156.dp),
                     contentPadding = PaddingValues(bottom = 24.dp, top = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(18.dp),
@@ -333,7 +331,7 @@ fun AlbumsScreen(
                     itemsIndexed(
                         items = items,
                         key = { idx, album -> "alb_${sort.name}_${selectedCharKey}_${idx}_${album.resolvedRatingKey}_${album.title}" },
-                    ) { idx, album ->
+                    ) { _, album ->
                         AmpMediaCard(
                             title = album.title.ifBlank { "Untitled Album" },
                             subtitle = album.parentTitle ?: album.year?.toString().orEmpty(),
@@ -341,7 +339,6 @@ fun AlbumsScreen(
                             cardWidth = null,
                             accentColor = accentColor,
                             badgeText = album.year?.toString(),
-                            modifier = if (idx == 0) Modifier.focusRequester(firstGridItemFocus) else Modifier,
                             onClick = { onOpenAlbum(album.resolvedRatingKey) },
                             onQuickPlay = { onQuickPlayAlbum(album.resolvedRatingKey) },
                             onContextMenu = { onShowAlbumMenu(album) },

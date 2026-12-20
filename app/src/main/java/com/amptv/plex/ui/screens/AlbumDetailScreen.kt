@@ -5,6 +5,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -232,10 +233,8 @@ fun AlbumDetailScreen(
                     .width(276.dp)
                     .verticalScroll(rememberScrollState())
                     .focusRequester(gatefoldGroupRequester)
-                    .focusProperties {
-                        right = tracklistGroupRequester
-                    }
-                    .focusRestorer { playButtonFocus },
+                    .focusRestorer { playButtonFocus }
+                    .focusGroup(),
             ) {
                 AmpPillButton(
                     label = "Back",
@@ -392,10 +391,8 @@ fun AlbumDetailScreen(
                 modifier = Modifier
                     .weight(1f)
                     .focusRequester(tracklistGroupRequester)
-                    .focusProperties {
-                        left = gatefoldGroupRequester
-                    }
-                    .focusRestorer { firstTrackFocus },
+                    .focusRestorer()
+                    .focusGroup(),
                 contentPadding = PaddingValues(bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(7.dp),
             ) {
@@ -435,15 +432,14 @@ fun AlbumDetailScreen(
                             color = AmpColors.TextPrimary,
                         )
                         Spacer(Modifier.height(10.dp))
-                        val moreFirstFocus = remember { FocusRequester() }
                         LazyRow(
-                            modifier = Modifier.focusRestorer { moreFirstFocus },
+                            modifier = Modifier.focusRestorer().focusGroup(),
                             horizontalArrangement = Arrangement.spacedBy(16.dp),
                         ) {
                             itemsIndexed(
                                 items = moreByArtist,
                                 key = { idx, other -> "more_${idx}_${other.resolvedRatingKey}" },
-                            ) { idx, other ->
+                            ) { _, other ->
                                 AmpMediaCard(
                                     title = other.title,
                                     subtitle = other.year?.toString().orEmpty(),
@@ -451,7 +447,6 @@ fun AlbumDetailScreen(
                                     cardWidth = 144.dp,
                                     accentColor = accent,
                                     badgeText = other.year?.toString(),
-                                    modifier = if (idx == 0) Modifier.focusRequester(moreFirstFocus) else Modifier,
                                     onClick = { onOpenAlbum(other.resolvedRatingKey) },
                                     onQuickPlay = { onPlayAlbum(other.resolvedRatingKey) },
                                     onContextMenu = { onShowAlbumMenu(other) },
@@ -470,15 +465,14 @@ fun AlbumDetailScreen(
                             color = AmpColors.TextPrimary,
                         )
                         Spacer(Modifier.height(10.dp))
-                        val simFirstFocus = remember { FocusRequester() }
                         LazyRow(
-                            modifier = Modifier.focusRestorer { simFirstFocus },
+                            modifier = Modifier.focusRestorer().focusGroup(),
                             horizontalArrangement = Arrangement.spacedBy(16.dp),
                         ) {
                             itemsIndexed(
                                 items = similarAlbums,
                                 key = { idx, sim -> "sim_${idx}_${sim.resolvedRatingKey}" },
-                            ) { idx, sim ->
+                            ) { _, sim ->
                                 AmpMediaCard(
                                     title = sim.title,
                                     subtitle = sim.parentTitle ?: sim.year?.toString().orEmpty(),
@@ -486,7 +480,6 @@ fun AlbumDetailScreen(
                                     cardWidth = 144.dp,
                                     accentColor = accent,
                                     badgeText = sim.year?.toString(),
-                                    modifier = if (idx == 0) Modifier.focusRequester(simFirstFocus) else Modifier,
                                     onClick = { onOpenAlbum(sim.resolvedRatingKey) },
                                     onQuickPlay = { onPlayAlbum(sim.resolvedRatingKey) },
                                     onContextMenu = { onShowAlbumMenu(sim) },
