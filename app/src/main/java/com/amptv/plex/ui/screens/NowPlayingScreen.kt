@@ -950,7 +950,10 @@ fun NowPlayingScreen(
                                     val moved = runCatching { focusManager.moveFocus(FocusDirection.Left) }.getOrDefault(false)
                                     if (moved) true else runCatching { playPauseFocus.requestFocus(); true }.getOrDefault(false)
                                 }
-                                Key.DirectionRight -> true // trap right edge of drawer
+                                Key.DirectionRight -> {
+                                    runCatching { focusManager.moveFocus(FocusDirection.Right) }
+                                    true // move right inside drawer if possible, otherwise trap right edge
+                                }
                                 else -> false
                             }
                         },
@@ -1989,6 +1992,7 @@ private fun TransportCircleButton(
     }
 }
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 private fun QueuePanel(
     playbackState: PlaybackUiState,
@@ -2172,6 +2176,9 @@ private fun QueuePanel(
                         modifier = Modifier
                             .weight(1f)
                             .focusRequester(rowRequester)
+                            .focusProperties {
+                                if (!reorderMode && !isCurrent) right = removeRequester
+                            }
                             .graphicsLayer {
                                 scaleX = if (isArmed) 1.03f else 1f
                                 scaleY = if (isArmed) 1.03f else 1f
@@ -2309,6 +2316,10 @@ private fun QueuePanel(
                             modifier = Modifier
                                 .size(30.dp)
                                 .focusRequester(removeRequester)
+                                .focusProperties {
+                                    left = rowRequester
+                                    right = FocusRequester.Cancel
+                                }
                                 .onFocusChanged { removeFocused = it.isFocused }
                                 .clickable {
                                     // Two-phase pre-removal focus transfer: move focus BEFORE unmounting item!
